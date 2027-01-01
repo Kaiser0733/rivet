@@ -310,7 +310,7 @@ fun BrowserScreen(session: BrowserSession, onClose: () -> Unit,
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().statusBarsPadding()) {
                         RivetPageHeader("Browser settings") { recoverySettings = false }
-                        Text("You can open the page yourself in Rivet Browser. Its login and unfinished forms stay separate.",
+                        Text("You can open the page yourself in the browser. Its login and unfinished forms stay separate.",
                             Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.bodySmall)
                         browserSettings()

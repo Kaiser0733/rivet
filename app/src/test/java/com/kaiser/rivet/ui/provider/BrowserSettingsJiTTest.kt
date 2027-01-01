@@ -13,6 +13,11 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewModelScope
+import com.kaiser.rivet.browser.BrowserBackend
+import com.kaiser.rivet.browser.FirefoxPairing
+import com.kaiser.rivet.browser.FirefoxRelayManager
+import com.kaiser.rivet.browser.FirefoxRelayServer
+import com.kaiser.rivet.browser.FirefoxRelayStore
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -43,12 +48,19 @@ class BrowserSettingsJiTTest {
     @Before fun useTestDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
     @After fun restoreDispatcher() = Dispatchers.resetMain()
 
-    @Test fun missingAppShowsWhyAndDoesNotChangeBrowserEvenOnSecondTry() = walk(null)
-    @Test fun missingSelectedAppCanBeExplicitlySwitchedOff() = walk("companion")
+    @Test fun selectingFirefoxShowsPairingCodeInstructionsAndFallsBackToBuiltIn() = walk(null)
+    @Test fun selectedFirefoxShowsPairingCardAndCanSwitchBack() = walk("firefox")
     @Test fun disabledChoiceShowsBrowsingIsOffInTheListRow() = walk("disabled")
 
     private fun walk(choice: String?) {
         val app = RuntimeEnvironment.getApplication()
+        val store = object : FirefoxRelayStore {
+            override fun load() = emptyList<FirefoxPairing>()
+            override fun save(pairings: List<FirefoxPairing>) {}
+        }
+        val relay = FirefoxRelayServer(store, ports = listOf(0))
+        relay.start()
+        FirefoxRelayManager.attached(app, relay)
         val prefs = app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         if (choice != null) check(prefs.edit().putString("choice", choice).commit())
@@ -72,7 +84,7 @@ class BrowserSettingsJiTTest {
             compose.onNodeWithText("Settings").performSemanticsAction(SemanticsActions.OnClick)
             await("Browser memory")
             val expectedSummary = when (choice) {
-                "companion" -> "Using Rivet Browser"
+                "firefox" -> "Using Firefox"
                 "disabled" -> "Browsing is off"
                 else -> "Using the built-in browser"
             }
@@ -82,23 +94,27 @@ class BrowserSettingsJiTTest {
             compose.onNodeWithText("Switching closes open pages. Tabs and logins stay separate.")
                 .performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Agent tools work here.").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("Agent tools and you share Rivet Browser.")
+            compose.onNodeWithText("Agent tools drive Firefox through the extension relay.")
                 .performScrollTo().assertIsDisplayed()
-            if (choice == "companion") {
-                await("Using Rivet Browser")
-                tap("Open Rivet Browser")
-                await("Install the matching Rivet Browser app first.")
-                Assert.assertEquals("companion", prefs.getString("choice", null))
+            compose.onNodeWithText("Use Rivet Browser").assertDoesNotExist()
+            if (choice == "firefox") {
+                await("Using Firefox")
+                await("Pair Firefox")
+                await("Pairing code")
+                await("Get extension")
+                Assert.assertEquals("firefox", prefs.getString("choice", null))
                 tap("Use built-in browser")
                 await("Using the built-in browser")
                 Assert.assertEquals("built_in", prefs.getString("choice", null))
             } else if (choice == null) {
-                repeat(2) {
-                    tap("Use Rivet Browser")
-                    await("Install the matching Rivet Browser app first.")
-                    await("Using the built-in browser")
-                }
-                Assert.assertFalse(prefs.contains("choice"))
+                tap("Use Firefox")
+                await("Using Firefox")
+                await("Pair Firefox")
+                await("Pairing code")
+                Assert.assertEquals("firefox", prefs.getString("choice", null))
+                tap("Use built-in browser")
+                await("Using the built-in browser")
+                Assert.assertEquals("built_in", prefs.getString("choice", null))
             } else {
                 Assert.assertEquals("disabled", prefs.getString("choice", null))
             }
@@ -107,6 +123,8 @@ class BrowserSettingsJiTTest {
         } finally {
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()
+            relay.close()
+            FirefoxRelayManager.detached(app, relay)
             runBlocking {
                 listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope, models.viewModelScope)
                     .forEach { it.coroutineContext[Job]?.cancelAndJoin() }

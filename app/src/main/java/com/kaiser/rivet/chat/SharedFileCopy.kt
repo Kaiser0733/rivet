@@ -15,7 +15,7 @@ import java.util.UUID
 internal object SharedFileCopy {
     const val INLINE_BYTES = 8 * 1024
 
-    fun inbox(context: Context) = File(context.cacheDir, "shared-in/inbox")
+    fun inbox(context: Context) = File(context.filesDir, "shared-in/inbox")
 
     fun sessionInbox(context: Context, sessionId: String?): File =
         File(inbox(context), "session-" + (sessionId ?: "current"))

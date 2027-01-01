@@ -13,13 +13,12 @@ SHARED_FILES_SUFFIX = ".shared-files"
 BROWSER_UPLOADS_SUFFIX = ".browser-uploads"
 PHONE_CAPTURE_SERVICE = "com.kaiser.rivet.ui.phone.PhoneCaptureService"
 TERMUX_PACKAGE = "com.termux"
-BROWSER_PACKAGE = "com.kaiser.rivet.browser"
+FIREFOX_RELAY_SERVICE = "com.kaiser.rivet.browser.FirefoxRelayService"
 SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
 SHIZUKU_PROVIDER = "rikka.shizuku.ShizukuProvider"
 SHIZUKU_AUTHORITY_SUFFIX = ".shizuku"
 SHIZUKU_API_PERMISSION = "moe.shizuku.manager.permission.API_V23"
 SHIZUKU_PROVIDER_PERMISSION = "android.permission.INTERACT_ACROSS_USERS_FULL"
-BRIDGE_PERMISSION = BROWSER_PACKAGE + ".permission.BRIDGE"
 TERMUX_RECEIVER = "com.kaiser.rivet.runtime.TermuxResultReceiver"
 ALARM_JOB = "com.kaiser.rivet.alarm.ModelAlarmJob"
 ALARM_WAKE_SERVICE = "com.kaiser.rivet.alarm.AlarmWakeService"
@@ -32,7 +31,6 @@ ALARM_ACTIONS = {
     "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
 }
 ALLOWED_PERMISSIONS = {
-    BRIDGE_PERMISSION,
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
@@ -48,7 +46,6 @@ ALLOWED_PERMISSIONS = {
     SHIZUKU_API_PERMISSION,
 }
 REQUIRED_PERMISSIONS = {
-    BRIDGE_PERMISSION,
     "android.permission.INTERNET",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
@@ -206,20 +203,32 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     _check_alarms(xmltree, services, receivers)
     matches = [service for service in services if EXPECTED_SERVICE in service]
     downloads = [service for service in services if MODEL_DOWNLOAD_SERVICE in service]
-    assert len(matches) == 1 and len(downloads) == 1 and len(services) in (2, 3), (
-        "APK must declare only Rivet's process, model-download, and phone-capture services")
+    assert len(matches) == 1 and len(downloads) == 1 and len(services) in (2, 3, 4), (
+        "APK must declare only Rivet's process, model-download, phone-capture and Firefox-relay services")
     service = matches[0]
     download = downloads[0]
     optional = [item for item in services if item != service and item != download]
-    if optional:
-        capture = optional[0]
-        name = (_own_attribute(capture, "android:name") or "").strip('"')
-        assert name == PHONE_CAPTURE_SERVICE, (
-            "only Rivet's process, model-download, and phone-capture services may be present")
-        assert _is_false(_own_attribute(capture, "android:exported")), (
-            "phone capture service must be explicitly non-exported")
-        assert _valid_phone_capture_types(_own_attribute(capture, "android:foregroundServiceType")), (
-            "phone capture service types must be mediaProjection or mediaProjection|shortService")
+    seen_optional = set()
+    for optional_service in optional:
+        name = (_own_attribute(optional_service, "android:name") or "").strip('"')
+        assert name in (PHONE_CAPTURE_SERVICE, FIREFOX_RELAY_SERVICE) and name not in seen_optional, (
+            "only Rivet's process, model-download, phone-capture and Firefox-relay services may be present")
+        seen_optional.add(name)
+        assert _is_false(_own_attribute(optional_service, "android:exported")), (
+            "optional services must be explicitly non-exported")
+        if name == PHONE_CAPTURE_SERVICE:
+            assert _valid_phone_capture_types(_own_attribute(optional_service, "foregroundServiceType")), (
+                "phone capture service types must be mediaProjection or mediaProjection|shortService")
+        else:
+            relay_type = _own_attribute(optional_service, "foregroundServiceType") or ""
+            encoded = re.search(r"0x([0-9a-fA-F]+)$", relay_type)
+            relay_ok = int(encoded.group(1), 16) == 0x40000000 if encoded else relay_type == "specialUse"
+            assert relay_ok, "Firefox relay service must use foregroundServiceType=specialUse"
+            props = [item for item in _elements(optional_service, "property")
+                     if "PROPERTY_SPECIAL_USE_FGS_SUBTYPE" in item]
+            assert len(props) == 1 and "firefox" in (_attribute(props[0], "android:value") or "").lower() and (
+                "loopback" in (_attribute(props[0], "android:value") or "").lower()), (
+                "Firefox relay service must declare its specialUse subtype")
     assert _is_false(_attribute(download, "android:exported")), (
         "model download service must be explicitly non-exported")
     download_type = _attribute(download, "android:foregroundServiceType") or ""
@@ -304,8 +313,8 @@ def verify_apk_runtime_manifest(xmltree: str, permissions: set[str]) -> None:
     assert len(queries) <= 1, "only one queries block may be present"
     packages = [(_own_attribute(item, "android:name") or "").strip('"')
                 for item in (_elements(queries[0], "package") if queries else [])]
-    assert len(packages) == 3 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE, SHIZUKU_PACKAGE}, (
-        "queries must name exactly Termux, Rivet Browser and Shizuku")
+    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, SHIZUKU_PACKAGE}, (
+        "queries must name exactly Termux and Shizuku")
 
 
 def verify_release_runtime_manifest(manifest_xml: str) -> None:
@@ -327,8 +336,8 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     services = application.findall("service")
     receivers = application.findall("receiver")
     _check_alarms(manifest, services, receivers)
-    assert len(services) in (2, 3), (
-        "release must declare only Rivet's process, model-download, and phone-capture services")
+    assert len(services) in (2, 3, 4), (
+        "release must declare only Rivet's process, model-download, phone-capture and Firefox-relay services")
     service = next((item for item in services if item.get(ANDROID + "name", "").endswith(
         ".runtime.PersistentProcessService")), None)
     assert service is not None, "release process service identity changed"
@@ -339,15 +348,27 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     assert download.get(ANDROID + "foregroundServiceType") == "dataSync", (
         "release model-download service must use dataSync")
     optional = [item for item in services if item is not service and item is not download]
-    if optional:
-        capture = optional[0]
-        assert capture.get(ANDROID + "name", "") in (
-            PHONE_CAPTURE_SERVICE, ".ui.phone.PhoneCaptureService"), (
-            "release may declare only Rivet's process, model-download, and phone-capture services")
-        assert capture.get(ANDROID + "exported") == "false", (
-            "release phone capture service must be non-exported")
-        assert _valid_phone_capture_types(capture.get(ANDROID + "foregroundServiceType")), (
-            "release phone capture service types must be mediaProjection or mediaProjection|shortService")
+    seen_optional = set()
+    for optional_service in optional:
+        name = optional_service.get(ANDROID + "name", "")
+        assert name in (
+            PHONE_CAPTURE_SERVICE, ".ui.phone.PhoneCaptureService",
+            FIREFOX_RELAY_SERVICE, ".browser.FirefoxRelayService") and name not in seen_optional, (
+            "release may declare only Rivet's process, model-download, phone-capture and Firefox-relay services")
+        seen_optional.add(name)
+        assert optional_service.get(ANDROID + "exported") == "false", (
+            "release optional services must be non-exported")
+        if name in (PHONE_CAPTURE_SERVICE, ".ui.phone.PhoneCaptureService"):
+            assert _valid_phone_capture_types(optional_service.get(ANDROID + "foregroundServiceType")), (
+                "release phone capture service types must be mediaProjection or mediaProjection|shortService")
+        else:
+            assert optional_service.get(ANDROID + "foregroundServiceType") == "specialUse", (
+                "release Firefox relay service must use specialUse")
+            props = [node for node in optional_service.findall("property")
+                     if node.get(ANDROID + "name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"]
+            assert len(props) == 1 and "firefox" in props[0].get(ANDROID + "value", "").lower() and (
+                "loopback" in props[0].get(ANDROID + "value", "").lower()), (
+                "release Firefox relay service must declare its specialUse subtype")
     assert service.get(ANDROID + "exported") == "false", "release process service must be non-exported"
     release_type = service.get(ANDROID + "foregroundServiceType") or ""
     release_types = {piece.strip() for piece in release_type.split("|") if piece.strip()}
@@ -412,5 +433,5 @@ def verify_release_runtime_manifest(manifest_xml: str) -> None:
     assert len(queries) <= 1, "release may contain only one queries block"
     packages = [node.get(ANDROID + "name")
                 for node in (queries[0].findall("package") if queries else [])]
-    assert len(packages) == 3 and set(packages) == {TERMUX_PACKAGE, BROWSER_PACKAGE, SHIZUKU_PACKAGE}, (
-        "release queries must name exactly Termux, Rivet Browser and Shizuku")
+    assert len(packages) == 2 and set(packages) == {TERMUX_PACKAGE, SHIZUKU_PACKAGE}, (
+        "release queries must name exactly Termux and Shizuku")

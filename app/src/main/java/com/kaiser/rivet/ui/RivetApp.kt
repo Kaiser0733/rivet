@@ -335,9 +335,7 @@ fun RivetApp(versionName: String, chatViewModel: ChatViewModel,
                                                 onOpenBrowser = {
                                                     closeSidebarThen {
                                                         if (!chatViewModel.browserRouter.current.value.builtIn) {
-                                                            coroutineScope.launch {
-                                                                chatViewModel.openCompanion(activity)?.let(::browserNotice)
-                                                            }
+                                                            browserNotice("Firefox agent tabs open in Firefox.")
                                                         } else if (com.kaiser.rivet.browser.BrowserVisualPolicy.cardVisible(
                                                                 browserState.agentRunActive, browserState.agentVisualActive,
                                                                 browserState.watchVisible, browserState.visible))

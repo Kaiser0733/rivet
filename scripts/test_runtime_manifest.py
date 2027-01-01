@@ -64,7 +64,6 @@ E: manifest
 
 RELEASE_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="com.kaiser.rivet.browser.permission.BRIDGE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -183,8 +182,6 @@ DEBUG_QUERIES = """  E: queries
       E: action
         A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
     E: package
-      A: android:name(0x01010003)="com.kaiser.rivet.browser" (Raw: "com.kaiser.rivet.browser")
-    E: package
       A: android:name(0x01010003)="com.termux" (Raw: "com.termux")
     E: package
       A: android:name(0x01010003)="moe.shizuku.privileged.api" (Raw: "moe.shizuku.privileged.api")
@@ -195,7 +192,6 @@ RELEASE_QUERIES = """    <queries>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />
         </intent>
-        <package android:name="com.kaiser.rivet.browser" />
         <package android:name="com.termux" />
         <package android:name="moe.shizuku.privileged.api" />
     </queries>"""
@@ -433,12 +429,12 @@ class RuntimeManifestTest(unittest.TestCase):
 
         wrong_name = DEBUG_PHONE_CAPTURE_SERVICE.replace(
             "com.kaiser.rivet.ui.phone.PhoneCaptureService", "example.UnexpectedCaptureService")
-        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+        with self.assertRaisesRegex(AssertionError, "phone-capture and Firefox-relay services"):
             verify_apk_runtime_manifest(DEBUG_TREE + wrong_name, ALLOWED_PERMISSIONS)
 
     def test_debug_apk_rejects_unexpected_third_service(self):
         extra = '    E: service\n      A: android:name(0x01010003)="example.UnexpectedService"\n'
-        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+        with self.assertRaisesRegex(AssertionError, "phone-capture and Firefox-relay services"):
             verify_apk_runtime_manifest(DEBUG_TREE + extra, ALLOWED_PERMISSIONS)
 
     def test_release_merged_manifest_allows_locked_down_phone_capture_service(self):
@@ -467,20 +463,21 @@ class RuntimeManifestTest(unittest.TestCase):
 
         wrong_name = RELEASE_PHONE_CAPTURE_SERVICE.replace(
             '.ui.phone.PhoneCaptureService', '.ui.phone.OtherCaptureService')
-        with self.assertRaisesRegex(AssertionError, "phone-capture services"):
+        with self.assertRaisesRegex(AssertionError, "phone-capture and Firefox-relay services"):
             verify_release_runtime_manifest(release_with_capture(wrong_name))
 
-    def test_queries_allow_only_termux_rivet_browser_and_shizuku(self):
+    def test_queries_allow_only_termux_and_shizuku(self):
         verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS)
         verify_release_runtime_manifest(release_with_queries(RELEASE_QUERIES))
 
-    def test_missing_or_duplicate_browser_visibility_is_rejected(self):
-        for target in ("com.termux", "com.other.browser"):
-            with self.assertRaises(AssertionError):
-                verify_apk_runtime_manifest(DEBUG_TREE.replace("com.kaiser.rivet.browser", target), ALLOWED_PERMISSIONS)
-            with self.assertRaises(AssertionError):
-                verify_release_runtime_manifest(release_with_queries(
-                    RELEASE_QUERIES.replace("com.kaiser.rivet.browser", target)))
+    def test_missing_or_unexpected_browser_visibility_is_rejected(self):
+        extra = '    E: package\n      A: android:name(0x01010003)="com.kaiser.rivet.browser" (Raw: "com.kaiser.rivet.browser")\n'
+        with self.assertRaises(AssertionError):
+            verify_apk_runtime_manifest(DEBUG_TREE.replace("  E: application", extra + "  E: application"), ALLOWED_PERMISSIONS)
+        with self.assertRaises(AssertionError):
+            verify_release_runtime_manifest(release_with_queries(
+                RELEASE_QUERIES.replace('<package android:name="com.termux" />',
+                    '<package android:name="com.termux" />\n        <package android:name="com.kaiser.rivet.browser" />')))
 
     def test_shizuku_provider_is_accepted_with_the_upstream_security_attributes(self):
         self.assertIn("moe.shizuku.manager.permission.API_V23", ALLOWED_PERMISSIONS)
@@ -519,31 +516,32 @@ class RuntimeManifestTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             verify_release_runtime_manifest(release_with_queries(release_without))
 
-    def test_bridge_permission_is_required_but_no_other_browser_permission_is_allowed(self):
+    def test_archived_browser_bridge_permission_is_rejected(self):
         bridge = "com.kaiser.rivet.browser.permission.BRIDGE"
-        self.assertIn(bridge, ALLOWED_PERMISSIONS)
+        self.assertNotIn(bridge, ALLOWED_PERMISSIONS)
         with self.assertRaises(AssertionError):
-            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS - {bridge})
+            verify_apk_runtime_manifest(DEBUG_TREE, ALLOWED_PERMISSIONS | {bridge})
         with self.assertRaises(AssertionError):
-            verify_release_runtime_manifest(RELEASE_MANIFEST.replace(bridge, bridge + "_DEBUG"))
+            verify_release_runtime_manifest(RELEASE_MANIFEST.replace("<application>",
+                '<uses-permission android:name="' + bridge + '" /><application>'))
 
     def test_queries_reject_undeclared_or_duplicate_packages(self):
         extra = DEBUG_QUERIES + (
             '    E: package\n'
             '      A: android:name(0x01010003)="com.example.other" (Raw: "com.example.other")\n')
-        with self.assertRaisesRegex(AssertionError, "Termux, Rivet Browser and Shizuku"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Shizuku"):
             verify_apk_runtime_manifest(DEBUG_TREE.replace(DEBUG_QUERIES, extra), ALLOWED_PERMISSIONS)
         wrong = DEBUG_QUERIES.replace('"com.termux"', '"com.example.other"')
-        with self.assertRaisesRegex(AssertionError, "Termux, Rivet Browser and Shizuku"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Shizuku"):
             verify_apk_runtime_manifest(DEBUG_TREE.replace(DEBUG_QUERIES, wrong), ALLOWED_PERMISSIONS)
 
         release_extra = RELEASE_QUERIES.replace(
             '<package android:name="com.termux" />',
             '<package android:name="com.termux" />\n        <package android:name="com.example.other" />')
-        with self.assertRaisesRegex(AssertionError, "Termux, Rivet Browser and Shizuku"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Shizuku"):
             verify_release_runtime_manifest(release_with_queries(release_extra))
         release_wrong = RELEASE_QUERIES.replace('com.termux', 'com.example.other')
-        with self.assertRaisesRegex(AssertionError, "Termux, Rivet Browser and Shizuku"):
+        with self.assertRaisesRegex(AssertionError, "Termux and Shizuku"):
             verify_release_runtime_manifest(release_with_queries(release_wrong))
 
 

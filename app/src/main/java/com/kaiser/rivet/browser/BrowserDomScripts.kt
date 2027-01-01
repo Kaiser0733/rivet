@@ -1,0 +1,420 @@
+package com.kaiser.rivet.browser
+
+import org.json.JSONObject
+
+/** Page-side snippets shared by the companion runner so refs, clicks and read chunks agree. */
+internal object BrowserDomScripts {
+    private const val CONTROLS = "a,button,input,select,textarea,[role=button]"
+
+    private fun locate(selector: String?, text: String?, x: Int?, y: Int?): String =
+        if (x != null && y != null) """
+            const viewport = window.visualViewport;
+            const vx = (viewport ? viewport.width : innerWidth) * $x / 1000;
+            const vy = (viewport ? viewport.height : innerHeight) * $y / 1000;
+            const el = document.elementFromPoint(vx, vy);
+        """.trimIndent() else """
+            const sel = ${JSONObject.quote(selector.orEmpty())}, text = ${JSONObject.quote(text.orEmpty())};
+            const ref = /^#(\d+)$/.exec(sel);
+            const controls = Array.from(document.querySelectorAll('$CONTROLS')).filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.width || r.height;
+            });
+            let el = ref ? controls[Number(ref[1])-1] : sel && document.querySelector(sel);
+            if (!el && text) el = controls.find(node => {
+                const caption = ['submit','button','reset'].includes(node.type) ? node.value : '';
+                return (node.innerText || caption || node.getAttribute('aria-label') || '').toLowerCase()
+                    .includes(text.toLowerCase());
+            });
+        """.trimIndent()
+
+    private fun fields(selector: String?, text: String?, x: Int?, y: Int?): String = """
+        const loc = (() => {
+            ${locate(selector, text, x, y)}
+            return el;
+        })();
+        if (!loc || !loc.isConnected || loc.closest('iframe,frame,object,embed,canvas')) return JSON.stringify({found:false});
+        const owner = loc.closest('a,button,input,select,textarea,label,[role=button]') || loc;
+        const control = owner.control || owner;
+        const tag = control.tagName.toLowerCase(), type = (control.type || '').toLowerCase();
+        if (control.matches(':disabled,[aria-disabled=true]')) return JSON.stringify({found:false});
+        const form = control.form || control.closest('form');
+        const caption = tag === 'input' && ['submit','button','reset'].includes(type) ? control.value : '';
+        const visible = tag === 'textarea' || control.isContentEditable ? '' : control.innerText;
+        const label = (visible || caption || control.getAttribute('aria-label') || '').trim();
+        const description = (label || tag).slice(0, 200);
+        const risky = type === 'submit' || /submit|send|publish|pay|buy|post|delete|confirm/i.test(description);
+        const signature = JSON.stringify([location.href, tag, type, control.name || '', control.id || '',
+            control.getAttribute('role') || '', description]);
+    """.trimIndent()
+
+    fun inspect(selector: String?, text: String?, x: Int?, y: Int?): String = """
+        (() => {
+            ${fields(selector, text, x, y)}
+            return JSON.stringify({found:true, risky, description, tag, inForm:!!form,
+                sensitive: type === 'password' || type === 'number' && /card|cvv|pin/i.test(control.name || ''),
+                origin: location.origin, signature});
+        })()
+    """.trimIndent()
+
+    fun act(selector: String?, text: String?, x: Int?, y: Int?, expected: String?): String = """
+        (() => {
+            ${fields(selector, text, x, y)}
+            const stillMatches = ${if (expected.isNullOrBlank()) "true" else "signature === ${JSONObject.quote(expected)}"};
+            if (!stillMatches) return JSON.stringify({ok:false, error:'approval_changed'});
+            const tapX = ${x ?: "null"}, tapY = ${y ?: "null"};
+            if (tapX !== null && tapY !== null) {
+                const viewport = window.visualViewport;
+                const px = (viewport ? viewport.width : innerWidth) * tapX / 1000;
+                const py = (viewport ? viewport.height : innerHeight) * tapY / 1000;
+                const hit = document.elementFromPoint(px, py) || loc;
+                if (hit.matches('textarea,[contenteditable=true]') ||
+                    (hit.tagName === 'INPUT' && ['text','search','url','tel','email','number','password'].includes(hit.type))) {
+                    hit.focus();
+                } else {
+                    hit.dispatchEvent(new MouseEvent('click', {view:window, clientX:px, clientY:py,
+                        bubbles:true, cancelable:true, composed:true, detail:1}));
+                }
+            } else if (loc.tagName === 'SELECT' || loc.isContentEditable) {
+                loc.focus();
+            } else {
+                loc.click();
+            }
+            return JSON.stringify({ok:true, url:location.href, title:document.title});
+        })()
+    """.trimIndent()
+
+    // Type scripts are generated by the host's BrowserFieldResolver so sensitive-field rules stay identical.
+    fun readDom(): String = """
+        (() => {
+            const clone = document.documentElement ? document.documentElement.cloneNode(true) : null;
+            if (!clone) return JSON.stringify({url:location.href, title:document.title, html:'', refs:[]});
+            clone.querySelectorAll('script,style,noscript,svg,template').forEach(n => n.remove());
+            const all = Array.from(document.querySelectorAll('$CONTROLS')).filter(node => {
+                const r = node.getBoundingClientRect();
+                return r.width || r.height;
+            });
+            const refs = [];
+            for (const node of all) {
+                const tag = node.tagName.toLowerCase();
+                const label = (node.innerText || node.value || node.getAttribute('aria-label') || node.name || tag).trim().slice(0, 80);
+                refs.push({label, tag});
+                if (refs.length >= 150) break;
+            }
+            const out = {url:location.href, title:document.title, html:clone.outerHTML, refs:refs,
+                w:window.innerWidth || 0, h:window.innerHeight || 0,
+                dpr: window.devicePixelRatio || 1, hidden: !!document.hidden,
+                visibility_state: document.visibilityState || ''};
+            out.html = out.html.slice(0, 160000);
+            let body = JSON.stringify(out);
+            if (body.length > 270000) { out.html = out.html.slice(0, 120000); body = JSON.stringify(out); }
+            return body;
+        })()
+    """.trimIndent()
+
+    fun console(level: String, sinceId: Int, limit: Int, clear: Boolean): String = """
+        ${hook}
+        (() => {
+            try {
+              if (!window.__rivetConsole) {
+                window.__rivetConsole = [];
+                window.__rivetConsoleNext = 1;
+                for (const kind of ['error','warn','log']) {
+                  const orig = console[kind];
+                  console[kind] = function(...args) {
+                    try {
+                      const msg = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ').slice(0, 500);
+                      const noise = /favicon\.ico/i.test(msg) && /(404|failed to load resource)/i.test(msg);
+                      const glErr = /webgl|shader|invalid_operation|gl_invalid_/i.test(msg) &&
+                        /(error|fail|invalid|redefinition|lost|compile|link)/i.test(msg);
+                      const level = (kind === 'warn' || kind === 'log') && glErr ? 'error' : kind;
+                      if (!noise) {
+                        window.__rivetConsole.push({id: window.__rivetConsoleNext++, level: level,
+                          message: msg, source: 'console', line: 0});
+                        if (window.__rivetConsole.length > 300) window.__rivetConsole.shift();
+                      }
+                    } catch (_) {}
+                    return orig && orig.apply(console, args);
+                  };
+                }
+                window.addEventListener('error', e => {
+                  try {
+                    window.__rivetConsole.push({id: window.__rivetConsoleNext++, level: 'error',
+                      message: String(e.message || 'error').slice(0, 500), source: String(e.filename || ''), line: e.lineno || 0});
+                  } catch (_) {}
+                });
+              }
+              const buf = window.__rivetConsole;
+              const since = ${sinceId}, max = ${limit}, lvl = ${JSONObject.quote(level)}, clear = $clear;
+              const effectiveSince = since >= window.__rivetConsoleNext ? 0 : since;
+              const matches = buf.filter(e => e.id > effectiveSince && (lvl === 'all' || (lvl === 'warn' ? e.level === 'warn' : lvl === 'error' ? e.level === 'error' : e.level === 'log')));
+              const shown = matches.slice(0, max);
+              const gl = window.__rivetGl || null;
+              const shader = gl ? {first_error: gl.firstError || (gl.shaderErrors && gl.shaderErrors[0]) || null,
+                errors: gl.shaderErrors || [], compile_errors: gl.compileErrors || 0,
+                link_errors: gl.linkErrors || 0, webgl_error_count: gl.webglErrorCount || 0,
+                context_lost: !!gl.contextLost} : null;
+              const out = {entries: shown, totalBuffered: buf.length, errorCount: buf.filter(e => e.level === 'error').length,
+                nextSinceId: shown.length ? shown[shown.length - 1].id : effectiveSince,
+                truncated: matches.length > shown.length, shader: shader, page_url: location.href};
+              if (clear) window.__rivetConsole = buf.filter(e => e.id > out.nextSinceId);
+              return JSON.stringify(out);
+            } catch (e) { return JSON.stringify({entries: [], totalBuffered: 0, errorCount: 0, nextSinceId: 0, truncated: false, shader: null}); }
+        })()
+    """.trimIndent()
+
+    fun focus(selector: String): String = """
+        (() => {
+            const sel = ${JSONObject.quote(selector)};
+            const ref = /^#(\d+)$/.exec(sel);
+            const el = ref ? document.querySelectorAll('$CONTROLS')[Number(ref[1])-1] : document.querySelector(sel);
+            if (!el || !el.isConnected) return JSON.stringify({focused:false, found:false});
+            const type = (el.type || '').toLowerCase();
+            const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+            if (type === 'password' || /one-time-code|cc-number|cc-csc/.test(auto)) {
+                return JSON.stringify({focused:false, sensitive:true});
+            }
+            el.focus();
+            return JSON.stringify({focused:document.activeElement === el || document.activeElement?.contains(el)});
+        })()
+    """.trimIndent()
+
+    fun scroll(direction: String, amount: Int): String {
+        val dy = if (direction.equals("up", ignoreCase = true)) -amount else amount
+        return "window.scrollBy(0, $dy * window.innerHeight); JSON.stringify({y:window.scrollY, url:location.href})"
+    }
+
+    fun waitProbe(selector: String?, text: String?, url: String?, gone: Boolean,
+                  networkIdle: Boolean, js: String?): String {
+        fun q(v: String?) = JSONObject.quote(v.orEmpty())
+        return """
+        (() => {
+          try {
+            const visible = el => !!el && !!(el.getClientRects && el.getClientRects().length);
+            let ok = true;
+            const sel = ${q(selector)}, txt = ${q(text)}, targetUrl = ${q(url)};
+            if (sel) {
+              const found = Array.from(document.querySelectorAll(sel)).some(visible);
+              ok = ok && ${if (gone) "!found" else "found"};
+            }
+            if (txt) {
+              const found = (document.body ? document.body.innerText : '').toLowerCase().includes(txt.toLowerCase());
+              ok = ok && ${if (gone) "!found" else "found"};
+            }
+            if (targetUrl) ok = ok && location.href === targetUrl;
+            if ($networkIdle) {
+              const entries = performance.getEntriesByType('resource');
+              const last = entries.length ? entries[entries.length - 1].responseEnd : 0;
+              ok = ok && document.readyState !== 'loading' && performance.now() - last > 500;
+            }
+            if (${if (js.isNullOrBlank()) "false" else "true"}) {
+              ok = ok && !!(new Function('return (' + ${q(js)} + '\n)').call(window));
+            }
+            return JSON.stringify({ok:!!ok});
+          } catch (e) { return JSON.stringify({ok:false, error:String(e && e.message || e)}); }
+        })()
+        """.trimIndent()
+    }
+    private val collectCanvases = """
+      function __rivetCollectCanvases(){
+        var out = [];
+        var cs = document.querySelectorAll ? document.querySelectorAll('canvas') : [];
+        var iw = window.innerWidth || 0, ih = window.innerHeight || 0;
+        for (var i = 0; i < cs.length && out.length < 16; i++) {
+          var c = cs[i];
+          try {
+            var r = c.getBoundingClientRect();
+            if (r.width <= 1 || r.height <= 1) continue;
+            if (iw > 0 && (r.right <= 0 || r.bottom <= 0 || r.left >= iw || r.top >= ih)) continue;
+            var item = {x: r.left, y: r.top, w: r.width, h: r.height, sw: c.width || 0, sh: c.height || 0};
+            try { item.data = c.toDataURL('image/png'); } catch(e) { item.error = String(e && e.message || e); }
+            out.push(item);
+          } catch(_) {}
+        }
+        return {canvases: out, dpr: window.devicePixelRatio || 1,
+          css_width: iw, css_height: window.innerHeight || 0};
+      }
+    """.trimIndent()
+
+    val hook: String = """
+(function(){
+  if (window.__rivetPageHooks) return;
+  window.__rivetPageHooks = 1;
+  window.__rivetErrHook = 1;
+  if (!window.__rivetFrames) {
+    var fs = window.__rivetFrames = {count:0, last:null, started:Date.now()};
+    function tick(){
+      try { fs.count++; fs.last = Date.now(); } catch(_){}
+      try { window.requestAnimationFrame(tick); } catch(_){}
+    }
+    try { if (window.requestAnimationFrame) window.requestAnimationFrame(tick); } catch(_){}
+  }
+  if (!window.__rivetGl) {
+    var gl = window.__rivetGl = {shaderErrors:[], compileErrors:0, linkErrors:0, webglErrorCount:0,
+      contextLost:false, firstError:null, seenErrors:{}};
+    function record(kind, message){
+      var text = String(message || kind).slice(0, 500);
+      try {
+        if (kind === 'compile') gl.compileErrors++;
+        if (kind === 'link') gl.linkErrors++;
+        if (kind === 'context') gl.contextLost = true;
+        if (!gl.firstError) gl.firstError = text;
+        if (gl.shaderErrors.length < 8 && gl.shaderErrors.indexOf(text) < 0) gl.shaderErrors.push(text);
+        console.error('Rivet WebGL: ' + text);
+      } catch(_){}
+    }
+    function wrapShader(proto){
+      if (!proto || proto.__rivetShaderHooks) return;
+      proto.__rivetShaderHooks = true;
+      var compile = proto.compileShader;
+      if (compile) proto.compileShader = function(shader){
+        var result = compile.apply(this, arguments);
+        try {
+          if (this.getShaderParameter && !this.getShaderParameter(shader, this.COMPILE_STATUS)) {
+            record('compile', 'shader compile failed: ' + (this.getShaderInfoLog(shader) || 'unknown compile error'));
+          }
+        } catch(_){}
+        return result;
+      };
+      var link = proto.linkProgram;
+      if (link) proto.linkProgram = function(program){
+        var result = link.apply(this, arguments);
+        try {
+          if (this.getProgramParameter && !this.getProgramParameter(program, this.LINK_STATUS)) {
+            record('link', 'program link failed: ' + (this.getProgramInfoLog(program) || 'unknown link error'));
+          }
+        } catch(_){}
+        return result;
+      };
+      var getError = proto.getError;
+      if (getError) proto.getError = function(){
+        var error = getError.apply(this, arguments);
+        if (error) {
+          try {
+            gl.webglErrorCount++;
+            var code = '0x' + Number(error).toString(16);
+            if (!gl.seenErrors[code]) {
+              gl.seenErrors[code] = true;
+              var label = 'WebGL error ' + code;
+              if (!gl.firstError) gl.firstError = label;
+              if (gl.shaderErrors.length < 8) gl.shaderErrors.push(label);
+              console.error('Rivet WebGL: ' + label);
+            }
+          } catch(_){}
+        }
+        return error;
+      };
+    }
+    try { wrapShader(window.WebGLRenderingContext && window.WebGLRenderingContext.prototype); } catch(_){}
+    try { wrapShader(window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype); } catch(_){}
+    try {
+      window.addEventListener('webglcontextlost', function(){
+        record('context', 'WebGL context lost');
+      }, true);
+    } catch(_){}
+  }
+  try {
+    window.addEventListener('unhandledrejection', function(e){
+      console.error('UnhandledRejection: ' + (e && e.reason ? (e.reason.stack || e.reason.message || String(e.reason)) : 'unknown'));
+    });
+  } catch(_){}
+})()
+    """.trimIndent()
+
+    val probe: String = """
+${hook}
+(function(){
+  var f = window.__rivetFrames || {count:0, last:null, started:Date.now()};
+  var gl = window.__rivetGl || {shaderErrors:[], compileErrors:0, linkErrors:0,
+    webglErrorCount:0, contextLost:false, firstError:null};
+  var now = Date.now();
+  var started = f.started || now;
+  var age = Math.max(0, now - started);
+  var since = f.last ? Math.max(0, now - f.last) : null;
+  var hidden = !!document.hidden;
+  var frozen = hidden || (f.count ? (since !== null && since > 2000) : age > 2000);
+  var cached = [];
+  try {
+    var entries = performance.getEntriesByType ? performance.getEntriesByType('resource') : [];
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      var name = e && e.name ? String(e.name) : '';
+      var cleanName = name.split('?')[0].split('#')[0].toLowerCase();
+      var isScript = cleanName.length > 3 &&
+        (cleanName.slice(-3) === '.js' || cleanName.slice(-4) === '.mjs');
+      if (!isScript) continue;
+      if (e.encodedBodySize > 0 && e.transferSize === 0 && cached.length < 12) {
+        cached.push({url: name, size: e.encodedBodySize});
+      }
+    }
+  } catch(_) {}
+  var canvases = document.querySelectorAll ? document.querySelectorAll('canvas').length : 0;
+  var nodes = document.querySelectorAll ? document.querySelectorAll('*').length : 0;
+  return JSON.stringify({
+    nodes: nodes, canvas: canvases > 0, canvas_count: canvases,
+    hidden: hidden, visibility_state: document.visibilityState || '',
+    frame_count: f.count || 0, last_frame_ms: f.last || null,
+    since_last_frame_ms: since, hook_age_ms: age, frozen: frozen,
+    dpr: window.devicePixelRatio || 1,
+    css_width: window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0,
+    css_height: window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0,
+    cached_scripts: cached,
+    shader: {first_error: gl.firstError || null,
+      errors: gl.shaderErrors || [], compile_errors: gl.compileErrors || 0,
+      link_errors: gl.linkErrors || 0, webgl_error_count: gl.webglErrorCount || 0,
+      context_lost: !!gl.contextLost}
+  });
+})()
+    """.trimIndent()
+
+    fun stepFrames(frames: Int): String = """
+(function(){
+  var n = ${frames.coerceIn(0, 120)};
+  window.__rivetStep = {requested:n, completed:0, done:n <= 0, started:Date.now()};
+  if (n <= 0) return 'true';
+  function next(){
+    try {
+      var s = window.__rivetStep;
+      if (!s || s.done) return;
+      s.completed++;
+      if (s.completed >= n) { s.done = true; return; }
+      window.requestAnimationFrame(next);
+    } catch(_){}
+  }
+  try { window.requestAnimationFrame(next); } catch(_) { window.__rivetStep.done = true; }
+  return 'true';
+})()
+    """.trimIndent()
+
+    val stepState: String = "JSON.stringify(window.__rivetStep || {requested:0,completed:0,done:true})"
+
+    fun canvasCapture(): String = """
+(function(){
+  if (window.__rivetCanvasCapture) {
+    var prior = window.__rivetCanvasCapture;
+    window.__rivetCanvasCapture = null;
+    return JSON.stringify(prior);
+  }
+  $collectCanvases
+  if (!document.querySelectorAll || document.querySelectorAll('canvas').length === 0) {
+    return JSON.stringify(__rivetCollectCanvases());
+  }
+  if (!window.requestAnimationFrame) { return JSON.stringify(__rivetCollectCanvases()); }
+  window.__rivetCanvasCapture = null;
+  var done = false;
+  function finish(){ if (!done) { done = true; window.__rivetCanvasCapture = __rivetCollectCanvases(); } }
+  try { window.requestAnimationFrame(finish); } catch(_) { finish(); }
+  try { setTimeout(finish, 250); } catch(_) {}
+  return 'scheduled';
+})()
+    """.trimIndent()
+
+    fun canvasDirect(): String = """
+(function(){
+  $collectCanvases
+  return JSON.stringify(__rivetCollectCanvases());
+})()
+    """.trimIndent()
+
+    val canvasPoll: String = "window.__rivetCanvasCapture ? JSON.stringify(window.__rivetCanvasCapture) : ''"
+
+}

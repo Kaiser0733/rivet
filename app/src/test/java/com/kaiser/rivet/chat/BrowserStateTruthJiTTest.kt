@@ -5,6 +5,10 @@ import android.content.Context
 import androidx.lifecycle.viewModelScope
 import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.browser.BrowserTools
+import com.kaiser.rivet.browser.FirefoxPairing
+import com.kaiser.rivet.browser.FirefoxRelayManager
+import com.kaiser.rivet.browser.FirefoxRelayServer
+import com.kaiser.rivet.browser.FirefoxRelayStore
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
 import com.kaiser.rivet.provider.ProviderClient
@@ -89,15 +93,27 @@ class BrowserStateTruthJiTTest {
         assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
     }
 
-    @Test fun companionSelectionAdvertisesSameToolsAndNamesTheMissingApp() = runBlocking {
+    @Test fun firefoxSelectionAdvertisesSameToolsAndNamesPairing() = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val request = firstRequest(choice = "companion")
-        val names = request.tools.map { it.name }.filter { it.startsWith("browser_") }
-        assertEquals(BrowserTools.definitions.map { it.name }, names)
-        val state = stateText(request)
-        assertTrue(state, "Browser: Rivet Browser selected but unavailable" in state)
-        assertTrue(state, "Install the matching Rivet Browser app first." in state)
-        assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
-        assertFalse("model must not be told agent browsing is off for a companion selection", "Browser: agent off" in state)
+        val store = object : FirefoxRelayStore {
+            override fun load() = emptyList<FirefoxPairing>()
+            override fun save(pairings: List<FirefoxPairing>) {}
+        }
+        val relay = FirefoxRelayServer(store, ports = listOf(0))
+        relay.start()
+        FirefoxRelayManager.attached(app, relay)
+        try {
+            val request = firstRequest(choice = "firefox")
+            val names = request.tools.map { it.name }.filter { it.startsWith("browser_") }
+            assertEquals(BrowserTools.definitions.map { it.name }, names)
+            val state = stateText(request)
+            assertTrue(state, "Browser: Firefox selected but unavailable" in state)
+            assertTrue(state, "Pair Firefox with the code shown in Rivet's Browser settings" in state)
+            assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
+            assertFalse("model must not be told agent browsing is off for a firefox selection", "Browser: agent off" in state)
+        } finally {
+            relay.close()
+            FirefoxRelayManager.detached(app, relay)
+        }
     }
 }

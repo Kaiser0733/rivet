@@ -3,6 +3,7 @@ package com.kaiser.rivet.provider
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.kaiser.rivet.chat.DurableMediaPaths
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CancellationException
@@ -19,8 +20,9 @@ internal object ImageAttachmentEncoder {
 
     fun encodeBrowserShot(path: String): EncodedImage? = encode(path, SHOT_BYTES)
 
-    private fun encode(path: String, limit: Int): EncodedImage? {
+    private fun encode(rawPath: String, limit: Int): EncodedImage? {
         try {
+            val path = DurableMediaPaths.resolve(rawPath)
             if (!File(path).isFile) return null
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, options)

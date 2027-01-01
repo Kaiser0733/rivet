@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rivet Firefox Relay</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon-32.png" alt="">
+      <div>
+        <h1>Rivet Firefox Relay</h1>
+        <p id="status" class="status">Checking…</p>
+      </div>
+    </header>
+
+    <section id="pairCard" hidden>
+      <p class="hint">Enter the 8-character code shown on Rivet's Browser settings screen.</p>
+      <label for="code">Pairing code</label>
+      <input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters"
+             spellcheck="false" maxlength="9" placeholder="XXXX-XXXX">
+      <div class="actions">
+        <button id="pair" type="button" class="primary">Pair</button>
+      </div>
+    </section>
+
+    <section id="connectedCard" hidden>
+      <p id="profile" class="meta"></p>
+      <p id="tabs" class="meta"></p>
+      <div class="actions">
+        <button id="reconnect" type="button">Reconnect</button>
+        <button id="unpair" type="button" class="danger">Unpair</button>
+      </div>
+    </section>
+
+    <section id="offlineCard" hidden>
+      <p class="hint">Rivet's relay is not reachable. Open Rivet, choose Firefox under Settings → Browser, then pair with the code it shows.</p>
+      <div class="actions">
+        <button id="retry" type="button">Retry</button>
+      </div>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+    <p class="footnote">Loopback only · 127.0.0.1</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

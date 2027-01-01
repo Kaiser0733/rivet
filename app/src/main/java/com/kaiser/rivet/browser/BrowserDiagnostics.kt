@@ -367,13 +367,13 @@ internal object BrowserCanvasComposer {
 }
 
 internal object BrowserPageScripts {
-    val hook: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.hook
-    val probe: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.probe
-    fun stepFrames(frames: Int): String = com.kaiser.rivet.browser.ipc.BrowserDomScripts.stepFrames(frames)
-    val stepState: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.stepState
-    val canvasCapture: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.canvasCapture()
-    val canvasDirect: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.canvasDirect()
-    val canvasPoll: String get() = com.kaiser.rivet.browser.ipc.BrowserDomScripts.canvasPoll
+    val hook: String get() = BrowserDomScripts.hook
+    val probe: String get() = BrowserDomScripts.probe
+    fun stepFrames(frames: Int): String = BrowserDomScripts.stepFrames(frames)
+    val stepState: String get() = BrowserDomScripts.stepState
+    val canvasCapture: String get() = BrowserDomScripts.canvasCapture()
+    val canvasDirect: String get() = BrowserDomScripts.canvasDirect()
+    val canvasPoll: String get() = BrowserDomScripts.canvasPoll
 }
 
 internal object BrowserFrameStepParser {

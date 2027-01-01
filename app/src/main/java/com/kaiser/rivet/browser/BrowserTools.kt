@@ -43,9 +43,9 @@ class BrowserTools private constructor(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val ticket = session.backend.current.value
-    private val companion by lazy {
-        CompanionBrowserRunner(session.app, BrowserRuntime.companionLink(session.app), session.projectKey,
-            saveShot = { savePath, bytes -> saveCompanionShot(savePath, bytes) })
+    private val firefox by lazy {
+        FirefoxRelayRunner(session.app, BrowserRuntime.firefoxLink(session.app), session.projectKey,
+            saveShot = { savePath, bytes -> saveFirefoxShot(savePath, bytes) })
     }
 
     suspend fun prepare(
@@ -67,7 +67,7 @@ class BrowserTools private constructor(
         visionSupport: () -> VisionSupport,
     ): PreparedAgentTool? {
         if (call.name !in NAMES) return null
-        val remote = ticket.backend == BrowserBackend.COMPANION
+        val remote = ticket.backend == BrowserBackend.FIREFOX
         try {
             if (remote) session.backend.enterForSelectedBackend(ticket) else session.backend.enter(ticket)
         } catch (_: BrowserFailure) {
@@ -75,7 +75,7 @@ class BrowserTools private constructor(
         }
         val prepared = try {
             if (remote) {
-                companion.prepare(call, visionSupport)
+                firefox.prepare(call, visionSupport)
             } else {
                 val args = runCatching { json.parseToJsonElement(call.arguments).jsonObject }
                     .getOrElse { throw BrowserFailure("invalid_arguments", "The browser tool arguments are not JSON.") }
@@ -89,7 +89,7 @@ class BrowserTools private constructor(
                     "browser_wait_for" -> readOnly(call) { waitFor(call, args) }
                     "browser_reset" -> if (args.bool("clear_storage")) {
                         PreparedAgentTool(call, AgentApprovalRequest(call, "Clear browser data?",
-                            "This clears site data and cookies in Rivet’s browser and may sign you out."),
+                            "This clears site data and cookies in the browser and may sign you out."),
                             effect = AgentToolEffect.BrowserAction) { reset(call, args) }
                     } else readOnly(call, ActionReplay.SingleAttempt) { reset(call, args) }
                     "browser_status" -> readOnly(call) { status(call) }
@@ -696,7 +696,7 @@ class BrowserTools private constructor(
         put("errors", JsonArray(shader.errors.map(::JsonPrimitive)))
     }
 
-    private suspend fun saveCompanionShot(savePath: String, bytes: ByteArray): String {
+    private suspend fun saveFirefoxShot(savePath: String, bytes: ByteArray): String {
         val saver = session.shotSaver
             ?: throw BrowserFailure("browser_save_unavailable", "Open a project to save browser captures.")
         return try {
