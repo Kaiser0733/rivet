@@ -505,7 +505,7 @@ fun ChatScreen(chatViewModel: ChatViewModel, providersViewModel: ProvidersViewMo
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         ChatCacheHitBar(cache.session?.percent, cache.session?.recordedOnly == true,
-                            cache.lastTurnPercent, onClick = { usageOpen = true })
+                            onClick = { usageOpen = true }, lastTurnPercent = cache.lastTurnPercent)
                     }
                 }
                 val runningWorkers = workers.count { it.state == RunPhase.Running }

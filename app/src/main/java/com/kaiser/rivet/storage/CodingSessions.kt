@@ -97,8 +97,9 @@ data class SessionUsage(
     val titleRequests: Int = 0,
     val latestIsTitle: Boolean = false,
     val plan: PlanUsage? = null,
-    val turns: List<TurnCacheAudit> = emptyList(),
-)
+) {
+    internal var turns: List<TurnCacheAudit> = emptyList()
+}
 
 data class ContextEstimate(val tokens: Long?, val source: String)
 
@@ -1490,8 +1491,7 @@ internal class CodingSessions(
             latestIsCompaction = latest.third?.startsWith("compaction-") == true,
             latestIsTitle = latest.third?.startsWith("title-") == true,
             plan = runCatching { planUsage(db, sessionId) }.getOrNull(),
-            turns = db.turnCacheAudits(sessionId),
-        )
+        ).also { it.turns = db.turnCacheAudits(sessionId) }
     }
 
     private suspend fun <T> onDatabase(block: suspend (SQLiteDatabase) -> T): T = withContext(Dispatchers.IO) {

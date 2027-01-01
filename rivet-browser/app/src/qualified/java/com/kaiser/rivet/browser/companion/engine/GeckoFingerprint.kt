@@ -11,6 +11,8 @@ import org.mozilla.geckoview.GeckoSessionSettings
  * same storage/cookie and navigator cleanup as the built-in browser.
  */
 internal object GeckoFingerprint {
+    private fun jsString(value: String): String = JSONObject.quote(value).replace("\\/", "/")
+
     fun userAgent(): String = org.mozilla.geckoview.BuildConfig.USER_AGENT_GECKOVIEW_MOBILE
 
     fun localeTag(): String =
@@ -37,7 +39,7 @@ internal object GeckoFingerprint {
         val tag = localeTag()
         val base = tag.substringBefore('-')
         val langs = (if (tag != base) listOf(tag, base) else listOf(tag))
-            .joinToString(",") { JSONObject.quote(it) }
+            .joinToString(",") { jsString(it) }
         val cores = runCatching { Runtime.getRuntime().availableProcessors() }
             .getOrDefault(8).coerceIn(4, 16)
         return """
@@ -45,7 +47,7 @@ internal object GeckoFingerprint {
   'use strict';
   var nav = (typeof navigator !== 'undefined') ? navigator : null;
   var navProto = (typeof Navigator !== 'undefined') ? Navigator.prototype : null;
-  var lang = ${JSONObject.quote(tag)}, langs = Object.freeze([$langs]), cores = $cores;
+  var lang = ${jsString(tag)}, langs = Object.freeze([$langs]), cores = $cores;
   function prop(obj, name, getter) {
     try {
       if (!obj) return;

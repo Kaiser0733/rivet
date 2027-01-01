@@ -16,6 +16,8 @@ import org.json.JSONObject
 internal object BrowserFingerprint {
     private const val FALLBACK_CHROME = 131
 
+    private fun jsString(value: String): String = JSONObject.quote(value).replace("\\/", "/")
+
     fun chromeMajor(): Int {
         val version = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
         return version?.substringBefore('.')?.toIntOrNull()?.takeIf { it in 60..300 } ?: FALLBACK_CHROME
@@ -77,22 +79,22 @@ internal object BrowserFingerprint {
     fun script(context: Context, desktop: Boolean, userAgent: String = visualUserAgent(context, desktop)): String {
         val major = chromeMajor()
         val locale = Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() && it != "und" } ?: "en-US"
-        val langList = languages().joinToString(",") { JSONObject.quote(it) }
+        val langList = languages().joinToString(",") { jsString(it) }
         val android = androidRelease()
         val model = deviceModel()
         val platform = platform(desktop)
         val cores = hardwareCores()
         val memory = deviceMemoryGb(context)
         val mobile = !desktop
-        val ua = JSONObject.quote(userAgent)
-        val appVersion = JSONObject.quote(userAgent.removePrefix("Mozilla/"))
+        val ua = jsString(userAgent)
+        val appVersion = jsString(userAgent.removePrefix("Mozilla/"))
         return """
 (function(){
   'use strict';
   var ua = $ua, appVersion = $appVersion, mobile = $mobile;
-  var lang = ${JSONObject.quote(locale)}, langs = Object.freeze([$langList]);
-  var platform = ${JSONObject.quote(platform)}, cores = $cores, memory = $memory;
-  var major = "$major", android = ${JSONObject.quote(android)}, model = ${JSONObject.quote(model)};
+  var lang = ${jsString(locale)}, langs = Object.freeze([$langList]);
+  var platform = ${jsString(platform)}, cores = $cores, memory = $memory;
+  var major = "$major", android = ${jsString(android)}, model = ${jsString(model)};
   function prop(obj, name, getter) {
     try {
       if (!obj) return;

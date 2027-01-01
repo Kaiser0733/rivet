@@ -18,8 +18,8 @@ import androidx.compose.ui.unit.dp
 internal fun ChatCacheHitBar(
     percent: Int?,
     recordedOnly: Boolean = false,
-    lastTurnPercent: Int? = null,
     onClick: (() -> Unit)? = null,
+    lastTurnPercent: Int? = null,
 ) {
     val label = when {
         percent == null -> "Cache —"

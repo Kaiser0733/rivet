@@ -2215,7 +2215,7 @@ class ChatViewModel internal constructor(
             update { state ->
                 val saved = state.usage ?: SessionUsage(null, null, 0, 0, null, null)
                 if (state.currentSessionId != id || (saved.plan?.posts ?: 0) > counts.posts) state
-                else state.copy(usage = saved.copy(plan = counts))
+                else state.copy(usage = saved.copy(plan = counts).also { it.turns = saved.turns })
             }
         }
         return observed.tracking(ProviderAttemptScope(owner) { _, _ ->

@@ -45,6 +45,7 @@ fun SessionUsage.diagnostics(): String = buildString {
             append(" · prefix ")
             if (turn.prefixChanged) append("changed: ").append(turn.prefixChange ?: "unknown")
             else append(turn.prefixChange ?: "stable")
+            append(" · hash ").append(turn.prefixHash?.take(12) ?: "not recorded")
             append('\n')
         }
     }
