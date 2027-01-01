@@ -46,14 +46,15 @@ class BrowserFingerprintJiTTest {
         val ua = call("visualUserAgent", app, false)
         val script = call("script", app, false, ua)
         assertNotNull(script)
+        val js = script!!
         for (needle in listOf(
             "webdriver", "userAgentData", "Google Chrome", "language", "languages",
             "platform", "hardwareConcurrency", "deviceMemory", "maxTouchPoints",
             "pdfViewerEnabled", "plugins", "window.chrome", "domAutomation",
             "__webdriver", "__playwright", "__puppeteer",
-        )) assertTrue("missing $needle", needle in script!!)
-        assertFalse("script must not carry a WebView token", "wv)" in script)
-        assertTrue("script must use the resolved mobile UA", script.contains(ua!!))
+        )) assertTrue("missing $needle", needle in js)
+        assertFalse("script must not carry a WebView token", "wv)" in js)
+        assertTrue("script must use the resolved mobile UA", js.contains(ua!!))
     }
 
     @Test fun browserDefaultsKeepStorageAndAllowEmbeddedSignInCookies() {
