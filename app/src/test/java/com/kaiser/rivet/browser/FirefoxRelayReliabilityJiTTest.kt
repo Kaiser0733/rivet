@@ -1,6 +1,9 @@
 package com.kaiser.rivet.browser
 
 import android.app.Application
+import android.app.Service
+import android.content.Context
+import android.content.Intent
 import com.kaiser.rivet.agent.AgentToolCall
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -15,9 +18,11 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -88,6 +93,26 @@ class FirefoxRelayReliabilityJiTTest {
             b.close()
         }
         assertFalse(FirefoxRelayManager.state.value.connected)
+    }
+
+    @Test fun relayServiceStaysOffUnlessExplicitlyStarted() {
+        val app = RuntimeEnvironment.getApplication()
+        check(app.getSharedPreferences("browser_backend", Context.MODE_PRIVATE)
+            .edit().putString("choice", "firefox").commit())
+        val controller = Robolectric.buildService(FirefoxRelayService::class.java).create()
+        val service = controller.get()
+        try {
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 1))
+            val shadow = org.robolectric.Shadows.shadowOf(service)
+            assertTrue("app open or a system restart must not keep the relay alive", shadow.isStoppedBySelf)
+            assertNull("no relay notification may appear without an explicit start", shadow.lastForegroundNotification)
+            val actionless = Intent(app, FirefoxRelayService::class.java)
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(actionless, 0, 2))
+            assertNull(shadow.lastForegroundNotification)
+        } finally {
+            controller.destroy()
+            FirefoxRelayManager.stop(app)
+        }
     }
 
     @Test fun heartbeatEvictsSilentSocketAndPublishesDisconnected() {

@@ -19,7 +19,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 
-/** Keeps the loopback relay alive while Firefox is the selected browser. */
+/** Runs only for an explicit browser tool call or the Browser settings pairing flow. */
 class FirefoxRelayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var relay: FirefoxRelayServer? = null
@@ -36,7 +36,7 @@ class FirefoxRelayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent == null && !firefoxSelected()) {
+        if (intent == null || intent.action != ACTION_START) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -67,11 +67,8 @@ class FirefoxRelayService : Service() {
                 runCatching { NotificationManagerCompatUpdate(state) }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
-
-    private fun firefoxSelected(): Boolean =
-        getSharedPreferences("browser_backend", MODE_PRIVATE).getString("choice", null) == "firefox"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,6 +76,7 @@ class FirefoxRelayService : Service() {
         observe?.cancel()
         scope.cancel()
         stopRelay()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 

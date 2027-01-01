@@ -52,8 +52,9 @@ internal class FirefoxRelayLink(
     @Volatile
     private var latestStatus: JSONObject? = null
 
-    private suspend fun server(): FirefoxRelayServer? {
+    private suspend fun server(startWhenMissing: Boolean = true): FirefoxRelayServer? {
         direct?.let { return it }
+        if (!startWhenMissing) return FirefoxRelayManager.server()
         val app = context ?: return null
         FirefoxRelayManager.ensureStarted(app)
         if (FirefoxRelayManager.server() == null) {
@@ -65,7 +66,7 @@ internal class FirefoxRelayLink(
     }
 
     suspend fun execute(op: String, args: JSONObject, timeoutMs: Long = 35_000): LinkResult {
-        val relay = server() ?: return LinkResult(false, "browser_firefox_relay_unavailable", JSONObject()
+        val relay = server(startWhenMissing = true) ?: return LinkResult(false, "browser_firefox_relay_unavailable", JSONObject()
             .put("detail", "Rivet couldn't start the local Firefox relay. Try again or switch to the built-in browser."))
         return executeOn(relay, op, args, timeoutMs)
     }
@@ -90,9 +91,16 @@ internal class FirefoxRelayLink(
 
     fun snapshot(): JSONObject? = latestStatus
 
-    suspend fun statusReport(): FirefoxRelayReport {
-        val relay = server()
-            ?: return FirefoxRelayReport(BrowserLink.RELAY_UNAVAILABLE, "relay_unavailable", false, false, null)
+    suspend fun statusReport(startRelay: Boolean = true): FirefoxRelayReport {
+        val relay = server(startRelay)
+        if (relay == null) {
+            val paired = context?.let { app ->
+                runCatching { FirefoxRelayPreferences(app).load().isNotEmpty() }.getOrDefault(false)
+            } ?: false
+            val link = if (paired) BrowserLink.PAIRING_REQUIRED else BrowserLink.NOT_PAIRED
+            return FirefoxRelayReport(link, if (paired) "paired_relay_stopped" else "relay_stopped",
+                paired, false, null)
+        }
         val state = relay.refreshState()
         if (!state.paired) {
             latestStatus = null
@@ -110,5 +118,8 @@ internal class FirefoxRelayLink(
         }
     }
 
-    suspend fun statusLink(): BrowserLink = statusReport().link
+    suspend fun statusLink(): BrowserLink = statusReport(startRelay = true).link
+
+    /** Passive context check: never starts the relay or its foreground notification. */
+    suspend fun passiveStatusLink(): BrowserLink = statusReport(startRelay = false).link
 }

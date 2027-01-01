@@ -11,6 +11,8 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
     def test_manifest_is_a_firefox_webextension_with_a_working_popup(self):
         manifest = json.loads((EXT / "manifest.json").read_text())
         self.assertEqual(manifest["manifest_version"], 2)
+        self.assertEqual(manifest["name"], "Rivet Relay")
+        self.assertEqual(manifest["browser_action"]["default_title"], "Rivet Relay")
         self.assertEqual(manifest["version"], "1.0.2")
         self.assertEqual(manifest["options_ui"], {"page": "popup.html", "open_in_tab": True})
         gecko = manifest["browser_specific_settings"]["gecko"]
@@ -73,7 +75,7 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
         self.assertIn('"Use Firefox"', settings)
         self.assertNotIn("Use Rivet Browser", settings)
         self.assertIn("Revoke pairing", settings)
-        self.assertIn("Extensions → Rivet Firefox Relay → Options", settings)
+        self.assertIn("Extensions → Rivet Relay → Options", settings)
         packaging = (ROOT / "scripts/package_firefox_extension.py").read_text()
         self.assertIn('manifest.json', packaging)
         self.assertIn('rivet-firefox-relay-{version}.xpi', packaging)
@@ -119,12 +121,16 @@ class FirefoxRelayExtensionTest(unittest.TestCase):
         self.assertIn("value.revision < _state.value.revision", manager)
         service = (APP / "FirefoxRelayService.kt").read_text()
         self.assertIn("relayNotificationText", service)
-        self.assertIn("START_STICKY", service)
-        self.assertIn("firefoxSelected()", service)
+        self.assertIn("START_NOT_STICKY", service)
+        self.assertNotIn("START_STICKY", service)
+        self.assertIn("intent == null || intent.action != ACTION_START", service)
         link = (APP / "FirefoxRelayLink.kt").read_text()
         self.assertIn("runInterruptible", link)
+        self.assertIn("passiveStatusLink", link)
         app = (ROOT / "app/src/main/java/com/kaiser/rivet/RivetApplication.kt").read_text()
-        self.assertIn("FirefoxRelayManager.ensureStarted", app)
+        self.assertNotIn("FirefoxRelayManager.ensureStarted", app)
+        chat = (ROOT / "app/src/main/java/com/kaiser/rivet/chat/ChatViewModel.kt").read_text()
+        self.assertIn("link.passiveStatusLink()", chat)
 
     def test_firefox_runner_paces_actions_and_stops_captcha_loops(self):
         runner = (APP / "FirefoxRelayRunner.kt").read_text()
