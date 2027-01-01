@@ -90,9 +90,9 @@ internal class BrowserStyle(private val context: Context) {
         }
     }
 
-    fun portrait() = ImageView(context).apply {
+    fun logo() = ImageView(context).apply {
         importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO
-        setImageResource(R.drawable.browser_portrait)
+        setImageResource(R.drawable.browser_logo)
         scaleType = ImageView.ScaleType.FIT_CENTER
     }
 

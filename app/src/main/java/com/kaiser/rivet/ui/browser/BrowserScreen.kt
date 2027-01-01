@@ -72,7 +72,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -404,8 +403,7 @@ private fun BrowserStartPage(addressField: @Composable (Modifier) -> Unit, onNav
             .padding(start = 20.dp, end = 20.dp, top = 44.dp, bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Image(painterResource(R.drawable.ic_launcher_foreground), null,
-                Modifier.size(104.dp).clip(CircleShape).graphicsLayer(scaleX = 1.48f, scaleY = 1.48f))
+            Image(painterResource(R.drawable.rivet_logo), null, Modifier.size(104.dp))
             addressField(Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RivetOutlinedButton(onClick = { onNavigate(BrowserUrlPolicy.GOOGLE_HOME) }) { Text("Google") }

@@ -74,28 +74,36 @@ def decode_rgba_png(path):
     return width, height, pixels
 
 
-def assert_centered_safe_zone(test, path, max_radius=0.3065):
+def assert_safe_zone_art(test, path, max_radius=0.3065):
     width, height, pixels = decode_rgba_png(path)
     test.assertGreaterEqual(width, 432, f"{path} is low resolution: {width}x{height}")
     test.assertGreaterEqual(height, 432, f"{path} is low resolution: {width}x{height}")
     cx, cy = (width - 1) / 2.0, (height - 1) / 2.0
-    min_x, max_x, min_y, max_y = width, -1, height, -1
+    visible = opaque = white = red = 0
     max_distance = 0.0
     for y in range(height):
         row = y * width * 4
         for x in range(width):
-            if pixels[row + x * 4 + 3] <= 8:
+            i = row + x * 4
+            if pixels[i + 3] <= 8:
                 continue
-            min_x = min(min_x, x)
-            max_x = max(max_x, x)
-            min_y = min(min_y, y)
-            max_y = max(max_y, y)
+            visible += 1
             max_distance = max(max_distance, ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5)
-    test.assertGreaterEqual(max_x, min_x, f"{path} has no visible pixels")
-    test.assertAlmostEqual(cx, (min_x + max_x) / 2.0, delta=1.5, msg=f"{path} is not centered")
-    test.assertAlmostEqual(cy, (min_y + max_y) / 2.0, delta=1.5, msg=f"{path} is not centered")
+            if pixels[i + 3] <= 200:
+                continue
+            opaque += 1
+            r, g, b = pixels[i], pixels[i + 1], pixels[i + 2]
+            if r > 230 and g > 230 and b > 230:
+                white += 1
+            if r - g > 60 and r > 90:
+                red += 1
+    test.assertGreaterEqual(visible, 1, f"{path} has no visible pixels")
+    test.assertGreaterEqual(max_distance / width, 0.28, f"{path} underfills the adaptive safe circle")
     test.assertLessEqual(max_distance / width, max_radius,
                          f"{path} escapes the adaptive safe circle: {max_distance / width}")
+    test.assertEqual(white, 0, f"{path} still contains old white line art")
+    test.assertEqual(red, 0, f"{path} still contains old red earring art")
+    test.assertGreaterEqual(opaque, visible * 0.5, f"{path} silhouette too transparent")
 
 
 class CheckpointDegradeTest(unittest.TestCase):
@@ -210,12 +218,12 @@ class CacheCaptureTest(unittest.TestCase):
 
 
 class LogosTest(unittest.TestCase):
-    def test_adaptive_foregrounds_are_centered_inside_the_safe_zone(self):
+    def test_adaptive_foregrounds_stay_inside_the_safe_zone(self):
         main = APP / "src/main/res/drawable-nodpi/ic_launcher_adaptive_foreground.png"
         browser = BROWSER / "app/src/main/res/drawable-nodpi/browser_launcher_foreground.png"
         for path in (main, browser):
             self.assertTrue(path.is_file(), f"missing {path}")
-            assert_centered_safe_zone(self, path)
+            assert_safe_zone_art(self, path)
 
     def test_adaptive_xml_wiring_opts_out_of_one_ui_grey_theming(self):
         for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
@@ -232,11 +240,21 @@ class LogosTest(unittest.TestCase):
             self.assertNotIn('@drawable/browser_monochrome', browser_xml)
             self.assertNotIn('<monochrome', browser_xml)
         self.assertFalse((BROWSER / "app/src/main/res/drawable/browser_monochrome.xml").exists())
-        self.assertTrue((BROWSER / "app/src/main/res/drawable-nodpi/browser_monochrome.png").is_file())
-        self.assertIn("R.drawable.browser_monochrome",
+        self.assertFalse((BROWSER / "app/src/main/res/drawable/browser_badge.xml").exists())
+        self.assertFalse((BROWSER / "app/src/main/res/drawable-nodpi/browser_monochrome.png").exists())
+        self.assertFalse((BROWSER / "app/src/main/res/drawable-nodpi/browser_portrait.png").exists())
+        self.assertTrue((BROWSER / "app/src/main/res/drawable-nodpi/browser_notification.png").is_file())
+        self.assertTrue((BROWSER / "app/src/main/res/drawable-nodpi/browser_logo.png").is_file())
+        self.assertIn("R.drawable.browser_notification",
                       read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserWarmService.kt"))
+        self.assertIn("R.drawable.browser_logo",
+                      read("rivet-browser/app/src/main/java/com/kaiser/rivet/browser/companion/BrowserStyle.kt"))
+        self.assertIn("R.drawable.rivet_logo",
+                      read("app/src/main/java/com/kaiser/rivet/ui/browser/BrowserScreen.kt"))
+        self.assertFalse((APP / "src/main/res/drawable-nodpi/ic_launcher_foreground.png").exists())
         background = read("rivet-browser/app/src/main/res/drawable/browser_background.xml")
-        self.assertIn("#FFFFFF", background)
+        self.assertIn("#005968", background)
+        self.assertNotIn("#FFFFFF", background)
         service = read("app/src/main/java/com/kaiser/rivet/runtime/PersistentProcessService.kt")
         self.assertIn("R.drawable.ic_rivet_notification", service)
         self.assertNotIn("setSmallIcon(R.drawable.ic_processes)", service)
@@ -272,10 +290,9 @@ class LogosTest(unittest.TestCase):
         required = {
             "mipmap-anydpi-v26/browser_launcher.xml",
             "mipmap-anydpi-v26/browser_launcher_round.xml",
-            "drawable/browser_badge.xml",
             "drawable/browser_background.xml",
-            "drawable-nodpi-v4/browser_monochrome.png",
-            "drawable-nodpi-v4/browser_portrait.png",
+            "drawable-nodpi-v4/browser_notification.png",
+            "drawable-nodpi-v4/browser_logo.png",
             "drawable-nodpi-v4/browser_launcher_foreground.png",
         }
         self.assertTrue(required <= set(artwork), f"pinned art missing: {required - set(artwork)}")

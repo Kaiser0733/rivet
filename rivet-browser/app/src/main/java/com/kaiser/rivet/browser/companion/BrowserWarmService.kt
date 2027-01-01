@@ -56,7 +56,7 @@ class BrowserWarmService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.browser_monochrome)
+            .setSmallIcon(R.drawable.browser_notification)
             .setContentTitle(getString(R.string.warm_title))
             .setContentText(getString(R.string.warm_text))
             .setContentIntent(open)
