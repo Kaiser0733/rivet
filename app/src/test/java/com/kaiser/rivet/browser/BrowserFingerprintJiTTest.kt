@@ -2,6 +2,7 @@ package com.kaiser.rivet.browser
 
 import android.app.Application
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,28 +15,45 @@ import org.robolectric.annotation.Config
 class BrowserFingerprintJiTTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
+    private fun fingerprint(): Any? = runCatching {
+        Class.forName("com.kaiser.rivet.browser.BrowserFingerprint").getField("INSTANCE").get(null)
+    }.getOrNull()
+
+    private fun call(name: String, vararg args: Any?): String? {
+        val target = fingerprint() ?: return null
+        val method = target.javaClass.methods.firstOrNull {
+            it.name == name && it.parameterCount == args.size
+        } ?: return null
+        return runCatching { method.invoke(target, *args) as? String }.getOrNull()
+    }
+
     @Test fun visualUserAgentIsRealAndroidChromeWithoutWebViewMarkers() {
-        val mobile = BrowserFingerprint.visualUserAgent(app, desktop = false)
-        assertTrue(mobile, mobile.contains("Android"))
+        assertNotNull("BrowserFingerprint is missing", fingerprint())
+        val mobile = call("visualUserAgent", app, false)
+        assertNotNull(mobile)
+        assertTrue(mobile!!, mobile.contains("Android"))
         assertTrue(mobile, mobile.contains("Mobile Safari/537.36"))
         assertFalse(mobile, "wv" in mobile)
         assertFalse(mobile, "Version/4.0" in mobile)
-        val desktop = BrowserFingerprint.visualUserAgent(app, desktop = true)
-        assertTrue(desktop, desktop.contains("X11; Linux x86_64"))
+        val desktop = call("visualUserAgent", app, true)
+        assertNotNull(desktop)
+        assertTrue(desktop!!, desktop.contains("X11; Linux x86_64"))
         assertFalse(desktop, "wv" in desktop)
     }
 
     @Test fun scriptNormalizesNavigatorAndRemovesAutomationMarkers() {
-        val ua = BrowserFingerprint.visualUserAgent(app, desktop = false)
-        val script = BrowserFingerprint.script(app, desktop = false, userAgent = ua)
+        assertNotNull("BrowserFingerprint is missing", fingerprint())
+        val ua = call("visualUserAgent", app, false)
+        val script = call("script", app, false, ua)
+        assertNotNull(script)
         for (needle in listOf(
             "webdriver", "userAgentData", "Google Chrome", "language", "languages",
             "platform", "hardwareConcurrency", "deviceMemory", "maxTouchPoints",
             "pdfViewerEnabled", "plugins", "window.chrome", "domAutomation",
             "__webdriver", "__playwright", "__puppeteer",
-        )) assertTrue("missing $needle", needle in script)
+        )) assertTrue("missing $needle", needle in script!!)
         assertFalse("script must not carry a WebView token", "wv)" in script)
-        assertTrue("script must use the resolved mobile UA", script.contains(ua))
+        assertTrue("script must use the resolved mobile UA", script.contains(ua!!))
     }
 
     @Test fun browserDefaultsKeepStorageAndAllowEmbeddedSignInCookies() {

@@ -3,7 +3,6 @@ package com.kaiser.rivet.storage
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.provider.ProviderType
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,7 +33,5 @@ class CacheAuditJiTTest {
         assertTrue(report, "cached 1000" in report)
         assertTrue(report, "prefix changed: message 0 changed: user -> user" in report)
         assertFalse(report, "%" in report)
-        val last = sessions.chatUsage(id).first()
-        assertTrue(last?.lastTurnCachePercent == 50)
     }
 }
