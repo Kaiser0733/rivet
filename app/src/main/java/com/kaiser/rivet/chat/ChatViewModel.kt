@@ -4366,9 +4366,8 @@ class ChatViewModel internal constructor(
                         var browserDetail: String? = null
                         var browserOrigin: String? = null
                         if (backend == BrowserBackend.FIREFOX) {
-                            FirefoxRelayManager.ensureStarted(getApplication<Application>())
                             val link = BrowserRuntime.firefoxLink(getApplication<Application>())
-                            val linkState = turnSupport("firefox status") { link.statusLink() } ?: BrowserLink.DISCONNECTED
+                            val linkState = turnSupport("firefox status") { link.passiveStatusLink() } ?: BrowserLink.DISCONNECTED
                             if (!linkState.available) {
                                 browserDetail = linkState.message
                             } else {

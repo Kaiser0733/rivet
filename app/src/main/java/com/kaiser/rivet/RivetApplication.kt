@@ -31,8 +31,5 @@ class RivetApplication : Application() {
         // Models screen uses. Initialising here also restores download journals
         // before the first screen can ask for them.
         LocalRuntime.initialize(this)
-        if (getSharedPreferences("browser_backend", MODE_PRIVATE).getString("choice", null) == "firefox") {
-            runCatching { com.kaiser.rivet.browser.FirefoxRelayManager.ensureStarted(this) }
-        }
     }
 }

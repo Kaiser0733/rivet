@@ -154,7 +154,7 @@ private fun FirefoxRelayCard(
                 }
                 relay.paired -> {
                     Text("Firefox paired, waiting for connection", style = MaterialTheme.typography.titleSmall)
-                    Text("Open Firefox with the Rivet Firefox Relay extension. It reconnects automatically.",
+                    Text("Open Firefox with the Rivet Relay extension. It reconnects automatically.",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     RivetOutlinedButton(onClick = onRevoke, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Text("Revoke pairing")
@@ -177,8 +177,8 @@ private fun FirefoxRelayCard(
                             Text(code, style = MaterialTheme.typography.headlineSmall,
                                 color = colors.onSurface)
                         }
-                        Text("1. Install the Rivet Firefox Relay extension in Firefox.\n" +
-                            "2. Open Firefox → Extensions → Rivet Firefox Relay → Options and enter this code.",
+                        Text("1. Install the Rivet Relay extension in Firefox.\n" +
+                            "2. Open Firefox → Extensions → Rivet Relay → Options and enter this code.",
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         RivetOutlinedButton(onClick = onGetExtension, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                             Text("Get extension")

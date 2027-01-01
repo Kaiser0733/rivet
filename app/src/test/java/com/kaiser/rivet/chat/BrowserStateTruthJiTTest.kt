@@ -8,6 +8,7 @@ import com.kaiser.rivet.browser.BrowserTools
 import com.kaiser.rivet.browser.FirefoxPairing
 import com.kaiser.rivet.browser.FirefoxRelayManager
 import com.kaiser.rivet.browser.FirefoxRelayServer
+import com.kaiser.rivet.browser.FirefoxRelayService
 import com.kaiser.rivet.browser.FirefoxRelayStore
 import com.kaiser.rivet.provider.AgentRequest
 import com.kaiser.rivet.provider.ModelInfo
@@ -28,6 +29,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,6 +93,27 @@ class BrowserStateTruthJiTTest {
         val state = stateText(request)
         assertTrue(state, "Browser: on" in state)
         assertFalse("model must not be told Browser: unknown when app knows the mode", "Browser: unknown" in state)
+    }
+
+    @Test fun firefoxTurnWithoutBrowserToolDoesNotStartRelayService() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        FirefoxRelayManager.stop(app)
+        app.getSharedPreferences("firefox_relay", Context.MODE_PRIVATE).edit().clear().commit()
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        shadow.clearStartedServices()
+        try {
+            val request = firstRequest(choice = "firefox")
+            val state = stateText(request)
+            assertTrue(state, "Browser: Firefox selected but unavailable" in state)
+            assertTrue(state, "Pair Firefox with the code shown in Rivet's Browser settings" in state)
+            val relayStarts = shadow.allStartedServices.filter { intent ->
+                intent.component?.className == FirefoxRelayService::class.java.name
+            }
+            assertTrue("a plain chat turn must not start the relay service", relayStarts.isEmpty())
+            assertNull(FirefoxRelayManager.server())
+        } finally {
+            FirefoxRelayManager.stop(app)
+        }
     }
 
     @Test fun firefoxSelectionAdvertisesSameToolsAndNamesPairing() = runBlocking {
