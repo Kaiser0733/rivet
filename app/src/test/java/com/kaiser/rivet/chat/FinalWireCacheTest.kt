@@ -369,9 +369,18 @@ class FinalWireCacheTest {
                 var previousBytes = 0L
                 var reusedBytes = 0L
                 var totalBytes = 0L
+                var violations = 0
+                var firstBreak: String? = null
                 requests.forEachIndexed { index, messages ->
                     val current = send(route, messages)
-                    previous?.let { prior -> prior.prefixOf(current, "${route.model} turn $index") }
+                    previous?.let { prior ->
+                        try {
+                            prior.prefixOf(current, "${route.model} turn $index")
+                        } catch (failure: AssertionError) {
+                            violations++
+                            if (firstBreak == null) firstBreak = "turn $index: ${failure.message}"
+                        }
+                    }
                     totalBytes += current.raw.toByteArray(Charsets.UTF_8).size.toLong()
                     if (previous != null) reusedBytes += previousBytes
                     previous = current
@@ -379,7 +388,9 @@ class FinalWireCacheTest {
                 }
                 println("CACHE_LONG_SESSION route=${route.type}/${route.model} requests=${requests.size} " +
                     "reusedPrefixBytes=$reusedBytes totalPrefixBytes=$totalBytes " +
-                    "reuseRatio=${if (totalBytes > 0) "%.4f".format(reusedBytes.toDouble() / totalBytes) else "0"}")
+                    "reuseRatio=${if (totalBytes > 0) "%.4f".format(reusedBytes.toDouble() / totalBytes) else "0"} " +
+                    "prefixViolations=$violations firstBreak=${firstBreak ?: "none"}")
+                assertTrue("${route.model} prefix broke: ${firstBreak ?: "none"}", violations == 0)
                 assertTrue(route.model, reusedBytes > 0 && reusedBytes <= totalBytes)
             }
         } finally {
