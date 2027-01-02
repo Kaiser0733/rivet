@@ -101,15 +101,25 @@ data: [DONE]
 
 """)
 
-    @Test fun aDroppedPostBeforeAnyModelReplyRecoversAutomatically() = runBlocking<Unit> {
+    @Test fun aDroppedPostAfterServerReceiptDoesNotAutoResendAndAllowsManualRetry() = runBlocking<Unit> {
         val id = open()
         store.rename(id, "Manual")
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
         server.enqueue(reply())
-        val recovered = send()
+        val failed = send()
+        assertNotNull("a POST already received by the server must not silently resend", failed.error)
+        assertEquals(ChatErrorAction.RetryTurn, failed.errorAction)
+        assertEquals(1, server.requestCount)
+        assertTrue(chat.uiState.value.messages.none { it.text == "Hello" })
+        assertEquals(1, store.load(id).messages.count { it.text == "Ping" })
+
+        chat.retryFailedTurn()
+        val recovered = withTimeout(15_000) {
+            chat.uiState.first { !it.streaming && it.error == null && it.messages.lastOrNull()?.text == "Hello" }
+        }
         assertNull(recovered.error)
         assertEquals(2, server.requestCount)
-        assertEquals("Hello", chat.uiState.value.messages.lastOrNull()?.text)
+        assertEquals("Hello", recovered.messages.lastOrNull()?.text)
         assertEquals(1, store.load(id).messages.count { it.text == "Ping" })
     }
 
