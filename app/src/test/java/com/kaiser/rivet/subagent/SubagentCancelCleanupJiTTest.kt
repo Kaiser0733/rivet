@@ -43,8 +43,8 @@ class SubagentCancelCleanupJiTTest {
 
     // #13: Cancelling a supervisor must close admission and never promote queued workers during teardown.
     @Test fun cancelClosesAdmissionAndNeverPromotesQueuedWorkers() = runBlocking {
-        val local = ProviderConfig("local-1", ProviderType.Local, "Local", "local://test", "qwen")
-        val started = CompletableDeferred<Unit>()
+        val cloud = ProviderConfig("cloud-1", ProviderType.OpenAi, "Cloud", "https://example.invalid/v1", "gpt-4o-mini")
+        val twoStarted = CompletableDeferred<Unit>()
         val workerStarts = AtomicInteger(0)
         val client = object : ProviderClient {
             override suspend fun listModels(): List<ModelInfo> = emptyList()
@@ -54,7 +54,7 @@ class SubagentCancelCleanupJiTTest {
                 onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit,
             ): AgentResponse {
-                if (workerStarts.incrementAndGet() == 1) started.complete(Unit)
+                if (workerStarts.incrementAndGet() == 2) twoStarted.complete(Unit)
                 CompletableDeferred<Unit>().await()
                 return AgentResponse("unreachable")
             }
@@ -66,33 +66,35 @@ class SubagentCancelCleanupJiTTest {
             parentSessionId = "session-1",
             workerStore = store,
             providerSource = object : ProviderRuntimeSource {
-                override suspend fun load() = ProviderRuntimeResult.Ready(local, "")
-                override suspend fun loadFor(configId: String) = ProviderRuntimeResult.Ready(local, "")
-                override suspend fun configs() = listOf(local)
+                override suspend fun load() = ProviderRuntimeResult.Ready(cloud, "key")
+                override suspend fun loadFor(configId: String) = ProviderRuntimeResult.Ready(cloud, "key")
+                override suspend fun configs() = listOf(cloud)
             },
             clientFactory = { _, _ -> client },
             approvals = AgentApprovalGate(),
             checkpointGate = RunCheckpointGate(FakeCheckpointBackend()),
-            poolState = { SubagentPoolState(allowAgentChoice = true, entries = listOf(PoolEntry(local.id, local.model))) },
-            coordinatorConfig = { local },
+            poolState = { SubagentPoolState(allowAgentChoice = true, entries = listOf(PoolEntry(cloud.id, cloud.model))) },
+            coordinatorConfig = { cloud },
             skills = { null },
         )
         val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
 
-        // Spawn 2 local workers: 1st starts, 2nd queues behind the single local slot.
+        // Spawn 3 cloud workers: 2 start immediately, 3rd queues behind concurrency cap 2.
         val first = supervisor.validateSpawn("""{"job":"first","brief":"First task"}""") as SpawnValidation.Valid
         val second = supervisor.validateSpawn("""{"job":"second","brief":"Second task"}""") as SpawnValidation.Valid
+        val third = supervisor.validateSpawn("""{"job":"third","brief":"Third task"}""") as SpawnValidation.Valid
         supervisor.executeSpawn(first.brief, first.entry, first.skill)
         supervisor.executeSpawn(second.brief, second.entry, second.skill)
-        withTimeout(5_000) { started.await() }
-        assertTrue(supervisor.state.value.any { it.job == "second" && it.state == RunPhase.Queued })
+        supervisor.executeSpawn(third.brief, third.entry, third.skill)
+        withTimeout(5_000) { twoStarted.await() }
+        assertTrue(supervisor.state.value.any { it.job == "third" && it.state == RunPhase.Queued })
 
-        // Cancel supervisor: running worker cancels, queued worker MUST NOT be promoted into Running.
+        // Cancel supervisor: running workers cancel, queued worker MUST NOT be promoted into Running.
         supervisor.cancel()
         withTimeout(5_000) { supervisor.joinAll() }
         delay(100)
 
-        assertEquals("Queued worker must never start during supervisor cancellation", 1, workerStarts.get())
+        assertEquals("Queued worker must never start during supervisor cancellation", 2, workerStarts.get())
         assertTrue(
             "Queued worker should settle to terminal state on cancel: ${supervisor.state.value.map { it.job to it.state }}",
             supervisor.state.value.all { it.isTerminal },

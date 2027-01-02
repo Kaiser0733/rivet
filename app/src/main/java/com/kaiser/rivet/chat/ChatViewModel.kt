@@ -3809,9 +3809,6 @@ class ChatViewModel internal constructor(
                 var instructions = turnSupport("project instructions") {
                     project?.let { projectDeadline(5_000) { it.load(observedPaths, omittedObservedPaths) } }
                 }
-                var instructionsLoadedPaths = observedPaths.toMap()
-                var instructionsLoadedOmitted = omittedObservedPaths
-                var contextStepIndex = 0
                 val requested = if (retryingInterrupted || chatOnly || starterOpening || goalChain != null) null
                     else requestedSkill(trimmed)
                 val selectedSkill = requested?.let { name ->
@@ -4898,19 +4895,10 @@ class ChatViewModel internal constructor(
                         },
                         contextFootprint = { candidate -> context.footprint(candidate) },
                         contextUpdates = { candidate ->
-                            val isFirstStep = contextStepIndex++ == 0
-                            if (project != null && workspaceId != null &&
-                                !(isFirstStep && instructions != null &&
-                                    observedPaths == instructionsLoadedPaths &&
-                                    omittedObservedPaths == instructionsLoadedOmitted)
-                            ) {
+                            if (project != null && workspaceId != null) {
                                 turnSupport("project instructions") {
                                     projectDeadline(5_000) { project.load(observedPaths, omittedObservedPaths) }
-                                }?.let {
-                                    instructions = it
-                                    instructionsLoadedPaths = observedPaths.toMap()
-                                    instructionsLoadedOmitted = omittedObservedPaths
-                                }
+                                }?.let { instructions = it }
                             }
                             (turnSupport("project context") {
                                 projectContext(movedHistory?.view(candidate) ?: candidate)
@@ -5131,7 +5119,9 @@ class ChatViewModel internal constructor(
                             withContext(NonCancellable) {
                                 if (userCancelled || pauseRequested) supervisorScopeJob?.cancel()
                                 supervisor?.cancel()
-                                kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
+                                withContext(Dispatchers.Default) {
+                                    kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
+                                }
                                 supervisorCollector?.cancel()
                                 supervisorScopeJob?.cancel()
                             }

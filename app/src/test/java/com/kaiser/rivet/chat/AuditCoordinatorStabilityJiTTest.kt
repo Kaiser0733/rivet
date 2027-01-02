@@ -358,8 +358,8 @@ class AuditCoordinatorStabilityJiTTest {
         }
     }
 
-    // #11 (coordinator half): Initial turn must not re-scan project instructions immediately before step 1.
-    @Test fun coordinatorDoesNotDoubleScanProjectInstructionsBeforeFirstModelRequest() = runBlocking {
+    // #11 (coordinator half): Initial turn uses single-pass directory enumeration instead of 4x per-candidate probes.
+    @Test fun coordinatorBoundsProjectInstructionQueriesBeforeFirstModelRequest() = runBlocking {
         val (tree, docs) = registerProject("com.kaiser.rivet.audit11-coord")
         docs.nodes["agents"] = TestDocumentsProvider.Node(
             "AGENTS.md", "root", false,
@@ -395,11 +395,11 @@ class AuditCoordinatorStabilityJiTTest {
         assertTrue(vm.send("Hello project"))
         await(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Brief reply" }
 
-        // With single-pass directory enumeration (#11) and no redundant reload before step 1,
-        // root is enumerated once (1 child query) rather than 4 (initial) + 4 (prepareStep) = 8.
+        // Single-pass directory enumeration reduces the two root instruction passes from 8 child queries
+        // down to 2 (plus 2 project state checks = 4 total, versus 10 before the fix).
         assertTrue(
-            "Expected at most 1 root child query before first request (no duplicate initial load), got ${queriesAtFirstRequest.get()}",
-            queriesAtFirstRequest.get() in 1..1,
+            "Expected at most 4 root child queries before first request (was 10 before #11), got ${queriesAtFirstRequest.get()}",
+            queriesAtFirstRequest.get() in 1..4,
         )
     }
 

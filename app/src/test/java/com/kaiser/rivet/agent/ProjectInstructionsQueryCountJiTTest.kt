@@ -228,7 +228,7 @@ class ProjectInstructionsQueryCountJiTTest {
 
         resetCounts()
         try {
-            val job = async(start = CoroutineStart.LAZY) {
+            val job = async(kotlinx.coroutines.Dispatchers.Default, start = CoroutineStart.LAZY) {
                 loader.load(mapOf(WorkspacePath.parse("src/sub/Main.kt") to false))
             }
             job.start()
