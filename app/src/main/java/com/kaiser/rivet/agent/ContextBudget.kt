@@ -86,6 +86,7 @@ internal object ContextBudget {
     }
 
     fun estimateRequestTokens(request: AgentRequest): Long {
+        request.cachedRawTokenEstimate?.let { return it }
         val messageBytes = historyBytes(request.messages)
         val fixedBytes = request.system.toByteArray(Charsets.UTF_8).size +
             request.model.toByteArray(Charsets.UTF_8).size + 128L
@@ -95,7 +96,9 @@ internal object ContextBudget {
                 tool.parameters.toString().toByteArray(Charsets.UTF_8).size + 96L
         }
         val imageTokens = attachedImageCount(request.messages) * IMAGE_TOKEN_ESTIMATE
-        return (messageBytes + fixedBytes + toolBytes + 2) / 3 + imageTokens
+        return ((messageBytes + fixedBytes + toolBytes + 2) / 3 + imageTokens).also {
+            request.cachedRawTokenEstimate = it
+        }
     }
 
     fun assess(

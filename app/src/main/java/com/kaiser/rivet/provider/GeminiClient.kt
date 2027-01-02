@@ -111,15 +111,16 @@ internal class GeminiClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = wireMessages(request.messages)
-        val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
-            source to request.chessImages
-        } else if (ProviderVisionAttachments.needsPreparation(source)) {
-            withContext(Dispatchers.IO) {
+        val (messages, images, media) = withContext(Dispatchers.IO) {
+            val source = wireMessages(request.messages)
+            val (visionMessages, encodedImages) = if (request.purpose == RequestPurpose.Chess) {
+                source to request.chessImages
+            } else if (ProviderVisionAttachments.needsPreparation(source)) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
-            }
-        } else source to emptyMap()
-        val media = withContext(Dispatchers.IO) { ProviderMediaAttachments.prepare(messages, inputConfig, request.model) }
+            } else source to emptyMap()
+            val preparedMedia = ProviderMediaAttachments.prepare(visionMessages, inputConfig, request.model)
+            Triple(visionMessages, encodedImages, preparedMedia)
+        }
         val sent = media.payloads.keys.map { it.modality }.toSet()
         val response = try {
             stream(request, media, images, onReasoning, onDelta)
@@ -158,39 +159,41 @@ internal class GeminiClient(
         request: AgentRequest, media: PreparedMedia, images: Map<String, EncodedImage>,
         onReasoning: (String) -> Unit, onDelta: (String) -> Unit,
     ): AgentResponse {
-        val body = buildJsonObject {
-            put("contents", buildJsonArray {
-                media.messages.forEach { m ->
-                    add(geminiMessage(m, images, media.payloads, request.replayReasoning, request.model))
-                }
-            })
-            if (request.system.isNotEmpty()) {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", request.system) })
+        val (httpRequest, shot) = withContext(Dispatchers.Default) {
+            val body = buildJsonObject {
+                put("contents", buildJsonArray {
+                    media.messages.forEach { m ->
+                        add(geminiMessage(m, images, media.payloads, request.replayReasoning, request.model))
+                    }
+                })
+                if (request.system.isNotEmpty()) {
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", request.system) })
+                        })
                     })
+                }
+                if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
+                    add(buildJsonObject { put("functionDeclarations", buildJsonArray {
+                        request.tools.forEach { tool -> add(buildJsonObject {
+                            put("name", tool.name); put("description", tool.description)
+                            put("parametersJsonSchema", tool.parameters)
+                        }) }
+                    }) })
                 })
+                (if (request.purpose == RequestPurpose.Chess) request.outputLimitOverride
+                    else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let { maxOutput ->
+                    put("generationConfig", buildJsonObject {
+                        put("maxOutputTokens", maxOutput)
+                    })
+                }
             }
-            if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
-                add(buildJsonObject { put("functionDeclarations", buildJsonArray {
-                    request.tools.forEach { tool -> add(buildJsonObject {
-                        put("name", tool.name); put("description", tool.description)
-                        put("parametersJsonSchema", tool.parameters)
-                    }) }
-                }) })
-            })
-            (if (request.purpose == RequestPurpose.Chess) request.outputLimitOverride
-                else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let { maxOutput ->
-                put("generationConfig", buildJsonObject {
-                    put("maxOutputTokens", maxOutput)
-                })
-            }
+            val built = base(Endpoints.geminiChat(config.baseUrl, request.model))
+                .post(request.wireBody(body, "contents").toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            built to BrowserShotDelivery.attached(media.messages, images)
         }
-        val httpRequest = base(Endpoints.geminiChat(config.baseUrl, request.model))
-            .post(request.wireBody(body, "contents").toString().toRequestBody("application/json".toMediaType()))
-            .build()
         val stream = GeminiAgentStream(onReasoning, onDelta, request.model)
-        val shot = BrowserShotDelivery.attached(media.messages, images)
         return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
             val completed = withFinalUsage({ stream.finalUsage }) { transport.sse(httpRequest, onEvent = stream::accept) }

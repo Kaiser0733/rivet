@@ -337,16 +337,8 @@ Java_com_kaiser_rivet_local_LlamaBridge_nativeGenerate(
     const int reserve_gen = std::min(64, std::max(1, state->n_ctx / 8));
     const int max_prompt = std::max(1, state->n_ctx - reserve_gen);
     if (n_tokens > max_prompt) {
-        // Keep the leading system/prefix tokens and the most recent context tail
-        // while preserving KV headroom for at least `reserve_gen` generated tokens.
-        const int head = std::max(1, max_prompt / 4);
-        const int tail = std::max(0, max_prompt - head);
-        std::vector<llama_token> trimmed;
-        trimmed.reserve(static_cast<size_t>(head + tail));
-        trimmed.insert(trimmed.end(), tokens.begin(), tokens.begin() + head);
-        trimmed.insert(trimmed.end(), tokens.end() - tail, tokens.end());
-        tokens = std::move(trimmed);
-        n_tokens = static_cast<int>(tokens.size());
+        // Refuse oversized prompts instead of silently splicing out their middle.
+        return toJString(env, "");
     }
     if (!decodePrompt(state.get(), tokens)) return toJString(env, "");
 

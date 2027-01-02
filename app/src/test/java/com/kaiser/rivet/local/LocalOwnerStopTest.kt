@@ -72,6 +72,7 @@ class LocalOwnerStopTest {
                 contents: List<String>,
                 addAssistant: Boolean,
             ): String = "prompt"
+            override fun promptTokens(model: LlamaModel, prompt: String): Int = 16
             override fun generate(
                 model: LlamaModel,
                 prompt: String,
@@ -139,6 +140,7 @@ class LocalOwnerStopTest {
                 contents: List<String>,
                 addAssistant: Boolean,
             ): String = contents.joinToString("\n")
+            override fun promptTokens(model: LlamaModel, prompt: String): Int = 16
             override fun generate(
                 model: LlamaModel,
                 prompt: String,

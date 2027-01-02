@@ -6,7 +6,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 import com.kaiser.rivet.provider.ModelRetry
 import com.kaiser.rivet.provider.ProviderError
-import com.kaiser.rivet.provider.canRecoverWithoutResend
 import com.kaiser.rivet.provider.isPreDispatchNetwork
 import com.kaiser.rivet.provider.jsonNestingWithinLimit
 import com.kaiser.rivet.provider.requestRetryDelay
@@ -30,6 +29,9 @@ import java.security.MessageDigest
 
 /** Rejected malformed/schema-invalid tool calls allowed in one agent turn (initial attempt + two feedback retries). */
 internal const val TOOL_ARGUMENT_ATTEMPT_LIMIT = 3
+
+/** Consecutive length-cut tool call batches allowed before stopping (two recoveries, stop on third). */
+internal const val CONSECUTIVE_LENGTH_CUT_LIMIT = 3
 
 /** Visible in the transcript and in later model turns, so a cut reply cannot pass for a finished one. */
 internal const val INCOMPLETE_REPLY_SUFFIX = "\n\n[Reply incomplete — the stream ended before it finished.]"
@@ -134,6 +136,7 @@ class AgentLoop(
         private var consecutiveToolErrors = 0
         private var rejectedArgumentAttempts = 0
         private var lastRejectedArgumentDetail: String? = null
+        private var consecutiveLengthCuts = 0
 
         suspend fun run(): AgentRunResult {
             while (true) {
@@ -169,7 +172,6 @@ class AgentLoop(
 
         private suspend fun step(): AgentRunResult? {
             val streamed = StringBuffer()
-            var outputLimitRetried = false
             val response = try {
                 try { requestWithRetry(streamed) }
                 catch (overflow: ProviderError.ContextOverflow) {
@@ -193,6 +195,19 @@ class AgentLoop(
                     }
                     if (contextFootprint(messages.toList()) >= before) throw overflow
                     requestWithRetry(streamed, retry = true)
+                } catch (limit: ProviderError.OutputLimitExceeded) {
+                    if (!allowRequestRetry || !limit.canClamp) throw limit
+                    try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { }
+                    val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
+                    if (streamed.isEmpty() && cap != null) {
+                        try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { throw limit }
+                        onRequestRetry()
+                        requestWithRetry(streamed, retry = true)
+                    } else {
+                        throw limit
+                    }
                 }
             } catch (_: WorkspaceChangedDuringRetry) {
                 return result(AgentStopReason.WorkspaceChanged)
@@ -200,19 +215,6 @@ class AgentLoop(
                 return result(AgentStopReason.WorkspaceChanged)
             } catch (_: ProviderError.EmptyResponse) {
                 return result(AgentStopReason.EmptyResponse)
-            } catch (limit: ProviderError.OutputLimitExceeded) {
-                if (!allowRequestRetry || !limit.canClamp) throw limit
-                try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { }
-                val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
-                if (!outputLimitRetried && streamed.isEmpty() && cap != null) {
-                    outputLimitRetried = true
-                    try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { throw limit }
-                    onRequestRetry()
-                    return applyResponse(requestWithRetry(streamed, retry = true))
-                }
-                throw limit
             } catch (incomplete: ProviderError.IncompleteGeneration) {
                 return recoverIncomplete(incomplete, streamed)
             } catch (e: Throwable) {
@@ -237,7 +239,9 @@ class AgentLoop(
             incomplete: ProviderError.IncompleteGeneration,
             streamed: StringBuffer,
         ): AgentRunResult? {
-            if (!allowRequestRetry || !incomplete.isLengthCut || incomplete.truncatedToolCalls.isEmpty()) {
+            val lengthCutTools = allowRequestRetry && incomplete.isLengthCut &&
+                incomplete.truncatedToolCalls.isNotEmpty()
+            if (!lengthCutTools || ++consecutiveLengthCuts >= CONSECUTIVE_LENGTH_CUT_LIMIT) {
                 val partial = streamed.toString().ifEmpty { DsmlToolCalls.hideIncomplete(incomplete.partialText) }
                 val reasoning = reasoningNow()
                 if (partial.isNotBlank() || reasoning != null) {
@@ -283,6 +287,7 @@ class AgentLoop(
         }
 
         private suspend fun applyResponse(response: AgentResponse): AgentRunResult? {
+            consecutiveLengthCuts = 0
             modelIterations++
             val invalid = mutableMapOf<String, String>()
             val argumentFailures = mutableMapOf<String, ToolCallJson.Check.Invalid>()
@@ -332,16 +337,10 @@ class AgentLoop(
                         if (it.toolCalls.isEmpty() && it.text.isBlank()) throw ProviderError.EmptyResponse
                     }
                 } catch (error: ProviderError) {
-                    // Normalizing a completed reply can strip the last visible tool marker.
-                    val credentialFreeRecovery = error is ProviderError.Network &&
-                        error.reason == "connection_lost" && canRecoverWithoutResend(error)
-                    val retryNetwork = retryPreDispatchNetwork &&
-                        (error.isPreDispatchNetwork() || credentialFreeRecovery)
+                    val retryNetwork = retryPreDispatchNetwork && error.isPreDispatchNetwork()
                     if (!allowRequestRetry && !retryNetwork ||
                         !retryEmptyResponse && error === ProviderError.EmptyResponse) throw error
-                    val retryError = if (credentialFreeRecovery)
-                        ProviderError.Network("connect") else error
-                    val backoff = retryError.requestRetryDelay(retries++) ?: throw error
+                    val backoff = error.requestRetryDelay(retries++) ?: throw error
                     streamed.setLength(0)
                     onRequestRetry()
                     waitBeforeRetry(error, backoff)

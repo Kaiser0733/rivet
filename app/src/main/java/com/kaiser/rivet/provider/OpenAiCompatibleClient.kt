@@ -96,7 +96,9 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
+        val source = withContext(Dispatchers.IO) {
+            ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
+        }
         val support = visionSupport(request.model)
         val learnable = VisionCapability.canLearn(config, request.model)
         val imageCap = VisionCapability.learnedImageCap(visionConfig, request.model)
@@ -115,7 +117,7 @@ internal class OpenAiCompatibleClient(
             val retry = try {
                 stream(request, source,
                     if (support == VisionSupport.Unknown) VisionSupport.Supported else support,
-                    onReasoning, onDelta, retryLimit)
+                    onReasoning, onDelta, retryLimit, reactiveRetry = true)
             } catch (e: ImageInputRejected) {
                 throw e.providerError
             } catch (e: ImageInputCountRejected) {
@@ -171,52 +173,71 @@ internal class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
         videoFrameLimit: Int? = null,
+        reactiveRetry: Boolean = false,
     ): ImageResponse {
         val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
             source to request.chessImages
-        } else if (ProviderVisionAttachments.needsPreparation(source)) {
+        } else {
             withContext(Dispatchers.IO) {
-                ProviderVisionAttachments.prepare(source, support, videoFrameLimit = videoFrameLimit)
-            }
-        } else source to emptyMap()
-        val scope = EndpointCatalog.scope(config)
-        val chess = request.purpose == RequestPurpose.Chess
-        fun body(includeStreamOptions: Boolean) = buildJsonObject {
-            put("model", request.model)
-            put("stream", true)
-            (if (chess) request.outputLimitOverride
-                else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
-                put(if (chess && scope == "deepseek") "max_tokens" else "max_completion_tokens", it)
-            }
-            if (includeStreamOptions) {
-                put("stream_options", buildJsonObject { put("include_usage", true) })
-            }
-            put("messages", buildJsonArray {
-                if (request.system.isNotEmpty()) add(buildJsonObject {
-                    put("role", "system")
-                    put("content", request.system)
-                })
-                messages.forEach { message ->
-                    openAiMessages(message, images, request.replayReasoning,
-                        reasoningProvider(config.type, request.model, config.baseUrl), request.model).forEach(::add)
+                val prepared = if (ProviderVisionAttachments.needsPreparation(source)) {
+                    ProviderVisionAttachments.prepare(source, support, videoFrameLimit = videoFrameLimit)
+                } else source to emptyMap()
+                if (videoFrameLimit != null &&
+                    ProviderVisionAttachments.trailingUserMediaOmittedUnderCap(source, prepared.second)) {
+                    val detail = if (reactiveRetry) {
+                        "The provider rejected this request because of its image limit. Remove an image, start a new chat, or choose another model."
+                    } else {
+                        "This model's image limit ($videoFrameLimit) is too small to include the new image. Start a new chat or switch to a model with a higher image limit."
+                    }
+                    throw ProviderError.InvalidResponse("image_limit", detail)
                 }
-            })
-            if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
-                request.tools.forEach { tool -> add(buildJsonObject {
-                    put("type", "function")
-                    put("function", buildJsonObject {
-                        put("name", tool.name); put("description", tool.description)
-                        put("parameters", tool.parameters)
-                    })
-                }) }
-            })
-            reasoningEffort(config.type, request.model, request.reasoning)?.let {
-                put("reasoning_effort", it)
+                prepared
             }
         }
-        fun httpRequest(includeStreamOptions: Boolean) = base(Endpoints.openAiChat(config.baseUrl))
-            .post(request.wireBody(body(includeStreamOptions)).toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val scope = EndpointCatalog.scope(config)
+        val chess = request.purpose == RequestPurpose.Chess
+        fun createHttpRequest(includeStreamOptions: Boolean): Request {
+            val body = buildJsonObject {
+                put("model", request.model)
+                put("stream", true)
+                (if (chess) request.outputLimitOverride
+                    else request.outputLimitOverride ?: config.requestOutputLimit(request.model))?.let {
+                    put(if (chess && scope == "deepseek") "max_tokens" else "max_completion_tokens", it)
+                }
+                if (includeStreamOptions) {
+                    put("stream_options", buildJsonObject { put("include_usage", true) })
+                }
+                put("messages", buildJsonArray {
+                    if (request.system.isNotEmpty()) add(buildJsonObject {
+                        put("role", "system")
+                        put("content", request.system)
+                    })
+                    messages.forEach { message ->
+                        openAiMessages(message, images, request.replayReasoning,
+                            reasoningProvider(config.type, request.model, config.baseUrl), request.model).forEach(::add)
+                    }
+                })
+                if (request.tools.isNotEmpty()) put("tools", buildJsonArray {
+                    request.tools.forEach { tool -> add(buildJsonObject {
+                        put("type", "function")
+                        put("function", buildJsonObject {
+                            put("name", tool.name); put("description", tool.description)
+                            put("parameters", tool.parameters)
+                        })
+                    }) }
+                })
+                reasoningEffort(config.type, request.model, request.reasoning)?.let {
+                    put("reasoning_effort", it)
+                }
+            }
+            return base(Endpoints.openAiChat(config.baseUrl))
+                .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        }
+        val includeStreamOptions = config.baseUrl !in streamOptionsRejected
+        val (initialRequest, shot) = withContext(Dispatchers.Default) {
+            createHttpRequest(includeStreamOptions) to BrowserShotDelivery.attached(messages, images)
+        }
         val stream = OpenAiAgentStream(
             onReasoning = onReasoning,
             onDelta = onDelta,
@@ -226,20 +247,19 @@ internal class OpenAiCompatibleClient(
             model = request.model,
             provider = reasoningProvider(config.type, request.model, config.baseUrl),
         )
-        val shot = BrowserShotDelivery.attached(messages, images)
         return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
-            val includeStreamOptions = config.baseUrl !in streamOptionsRejected
             val completed = try {
                 withFinalUsage({ stream.finalUsage }) {
                     try {
-                        transport.sseWithProgress(httpRequest(includeStreamOptions), allowJson = chess,
+                        transport.sseWithProgress(initialRequest, allowJson = chess,
                             onEvent = stream::acceptProgress)
                     } catch (e: ProviderError) {
                         if (e.billedUsage != null) throw e
                         if (includeStreamOptions && stream.canRetryWithoutUsage && isStreamOptionsRejection(e)) {
                             streamOptionsRejected += config.baseUrl
-                            transport.sseWithProgress(httpRequest(false), allowJson = chess,
+                            val fallbackRequest = withContext(Dispatchers.Default) { createHttpRequest(false) }
+                            transport.sseWithProgress(fallbackRequest, allowJson = chess,
                                 reuseClaim = true, onEvent = stream::acceptProgress)
                         } else {
                             if (VisionCapability.imageCountRejection(

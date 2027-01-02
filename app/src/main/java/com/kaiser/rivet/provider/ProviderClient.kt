@@ -42,7 +42,12 @@ data class AgentRequest(
     val purpose: RequestPurpose = RequestPurpose.Conversation,
     /** Ephemeral, board-only PNGs. The chat attachment paths are never consulted. */
     internal val chessImages: Map<String, EncodedImage> = emptyMap(),
-)
+) {
+    // Memoized per exact request instance; excluded from copy()/equals()/hashCode()
+    // so compacted or modified requests always recompute.
+    @Volatile
+    internal var cachedRawTokenEstimate: Long? = null
+}
 
 // Chess grows only at the end, including across exchanges that return a board image.
 internal fun AgentRequest.wireBody(fields: JsonObject, history: String = "messages"): JsonObject {

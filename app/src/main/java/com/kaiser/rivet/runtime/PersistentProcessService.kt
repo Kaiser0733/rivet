@@ -114,7 +114,10 @@ class PersistentProcessService : Service() {
     override fun onTimeout(startId: Int) = timeoutRun(startId)
 
     private fun timeoutRun(startId: Int) {
-        AgentRunControl.requestPause(RunPauseReason.SystemTimeout)
+        if (processes.pauseHostedTurns(RunPauseReason.SystemTimeout) == 0 &&
+            processes.activeTurnCount() == 0) {
+            AgentRunControl.requestPause(RunPauseReason.SystemTimeout)
+        }
         stopSelf(startId)
     }
 

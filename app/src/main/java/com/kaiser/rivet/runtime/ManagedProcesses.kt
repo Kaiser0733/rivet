@@ -83,6 +83,7 @@ class ManagedProcesses(applicationContext: Context? = null) {
         val onHostFailure: (() -> Unit)?,
         val needsHost: Boolean,
         var hosted: Boolean,
+        var pausing: Boolean = false,
         var hostFailureReported: Boolean = false,
     )
     private val activeTurns = linkedMapOf<String, TurnControl>()
@@ -458,7 +459,7 @@ class ManagedProcesses(applicationContext: Context? = null) {
             if (!started) {
                 val failure = synchronized(lock) {
                     val control = activeTurns[id] ?: return@synchronized null
-                    if (!control.hosted && !control.hostFailureReported) {
+                    if (!control.hosted && !control.pausing && !control.hostFailureReported) {
                         control.hostFailureReported = true
                         control.onHostFailure ?: control.stop
                     } else null
@@ -487,6 +488,23 @@ class ManagedProcesses(applicationContext: Context? = null) {
     fun pauseTurn(id: String, reason: RunPauseReason) {
         val control = synchronized(lock) { activeTurns[id] }
         control?.pause?.invoke(reason)
+    }
+
+    internal fun pauseHostedTurns(reason: RunPauseReason): Int {
+        val callbacks = synchronized(lock) {
+            activeTurns.values.mapNotNull { turn ->
+                if (turn.needsHost && !turn.pausing && !turn.hostFailureReported) {
+                    turn.pausing = true
+                    turn.pause
+                } else null
+            }
+        }
+        callbacks.forEach { pause ->
+            try { pause(reason) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Other hosted turns still need their pause signal. */ }
+        }
+        return callbacks.size
     }
 
     fun finishTurn(id: String) = synchronized(lock) {
@@ -594,7 +612,7 @@ class ManagedProcesses(applicationContext: Context? = null) {
                 emptyList()
             } else {
                 activeTurns.values.mapNotNull { turn ->
-                    if (!turn.hosted && !turn.hostFailureReported) {
+                    if (!turn.hosted && !turn.pausing && !turn.hostFailureReported) {
                         turn.hostFailureReported = true
                         turn.onHostFailure ?: turn.stop
                     } else null
@@ -608,7 +626,7 @@ class ManagedProcesses(applicationContext: Context? = null) {
         val failures = synchronized(lock) {
             serviceStarted = false
             activeTurns.values.mapNotNull { turn ->
-                if (turn.needsHost && !turn.hostFailureReported) {
+                if (turn.needsHost && !turn.pausing && !turn.hostFailureReported) {
                     turn.hosted = false
                     turn.hostFailureReported = true
                     turn.onHostFailure ?: turn.stop

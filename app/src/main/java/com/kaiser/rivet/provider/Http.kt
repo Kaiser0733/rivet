@@ -208,23 +208,52 @@ internal fun retryAfterMsFromBody(body: String?): Long? {
     return null
 }
 
+private val COMPOUND_DURATION_REGEX = Regex("""^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$""")
+private val DURATION_PART_REGEX = Regex("""(\d+(?:\.\d+)?)(ms|s|m|h)""")
+
 private fun parseDurationMillis(raw: String): Long? {
     val value = raw.trim().lowercase(java.util.Locale.ROOT)
+    if (value.isEmpty()) return null
     if (value.all { it.isDigit() }) {
         val seconds = value.toLongOrNull() ?: return null
-        return if (seconds > 0) seconds * 1000L else null
+        return if (seconds in 1L..99_999_999L) seconds * 1000L else null
     }
-    val match = Regex("""^(\d+(?:\.\d+)?)(ms|s|m|h)$""").matchEntire(value) ?: return null
-    val amount = match.groupValues[1].toDoubleOrNull() ?: return null
-    if (!amount.isFinite() || amount <= 0) return null
-    val millis = when (match.groupValues[2]) {
-        "ms" -> amount
-        "s" -> amount * 1000.0
-        "m" -> amount * 60_000.0
-        "h" -> amount * 3_600_000.0
-        else -> return null
+    if (!COMPOUND_DURATION_REGEX.matches(value)) return null
+    var total = 0.0
+    for (match in DURATION_PART_REGEX.findAll(value)) {
+        val amount = match.groupValues[1].toDoubleOrNull() ?: return null
+        if (!amount.isFinite()) return null
+        total += when (match.groupValues[2]) {
+            "ms" -> amount
+            "s" -> amount * 1000.0
+            "m" -> amount * 60_000.0
+            "h" -> amount * 3_600_000.0
+            else -> return null
+        }
     }
-    return millis.toLong().takeIf { it > 0 }
+    return if (total.isFinite() && total > 0.0) total.toLong().takeIf { it > 0L } else null
+}
+
+// Handles relative durations (12, 6s, 1m30s), Unix epoch seconds/millis, RFC 3339, and HTTP-dates.
+// Ambiguous mid-range digit values (1e8..1e9-1) return null rather than freezing a lane for days.
+internal fun parseResetHeaderMillis(value: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
+    val header = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (header.all { it.isDigit() }) {
+        val number = header.toLongOrNull() ?: return null
+        if (number <= 0L) return null
+        return when {
+            number >= 1_000_000_000_000L -> (number - nowMillis).takeIf { it > 0L }
+            number >= 1_000_000_000L -> (number * 1000L - nowMillis).takeIf { it > 0L }
+            number >= 100_000_000L -> null
+            else -> number * 1000L
+        }
+    }
+    parseDurationMillis(header)?.let { return it }
+    runCatching { java.time.Instant.parse(header).toEpochMilli() - nowMillis }
+        .getOrNull()?.let { return it.takeIf { delta -> delta > 0L } }
+    runCatching { java.time.OffsetDateTime.parse(header).toInstant().toEpochMilli() - nowMillis }
+        .getOrNull()?.let { return it.takeIf { delta -> delta > 0L } }
+    return parseRetryAfter(header, nowMillis)
 }
 
 internal fun okhttp3.Headers.retryAfterMs(nowMillis: Long = System.currentTimeMillis()): Long? {
@@ -232,8 +261,7 @@ internal fun okhttp3.Headers.retryAfterMs(nowMillis: Long = System.currentTimeMi
     get("retry-after-ms")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
         ?.let { return it.toLong() }
     get("x-ratelimit-reset-tokens")?.let { raw ->
-        parseDurationMillis(raw)?.let { return it }
-        parseRetryAfter(raw, nowMillis)?.let { return it }
+        parseResetHeaderMillis(raw, nowMillis)?.let { return it }
     }
     return null
 }
@@ -556,13 +584,7 @@ private suspend fun Call.readEvents(
     onEvent: (String) -> Boolean,
 ): Boolean {
     val call = this
-    val deliveredAnyPayload = AtomicBoolean(false)
     return suspendCancellableCoroutine { cont ->
-        fun failure(error: IOException): ProviderError {
-            val mapped = networkError(error)
-            return if (!deliveredAnyPayload.get() && mapped.isConnectionLost())
-                ProviderError.Network("connection_lost") else mapped
-        }
         cont.invokeOnCancellation {
             terminal.set(true)
             call.cancel()
@@ -570,7 +592,7 @@ private suspend fun Call.readEvents(
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (terminal.compareAndSet(false, true)) {
-                    cont.resumeWithException(failure(e))
+                    cont.resumeWithException(networkError(e))
                 }
             }
 
@@ -618,9 +640,7 @@ private suspend fun Call.readEvents(
                                     // catch below cannot relabel it.
                                     if (!terminal.get()) {
                                         try {
-                                            if (onEvent(payload)) {
-                                                deliveredAnyPayload.set(true)
-                                            }
+                                            onEvent(payload)
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
@@ -635,7 +655,7 @@ private suspend fun Call.readEvents(
                         if (terminal.compareAndSet(false, true)) cont.resumeWithException(e)
                     } catch (e: IOException) {
                         if (terminal.compareAndSet(false, true)) {
-                            cont.resumeWithException(failure(e))
+                            cont.resumeWithException(networkError(e))
                         }
                     } catch (e: ProviderError) {
                         if (terminal.compareAndSet(false, true)) cont.resumeWithException(e)

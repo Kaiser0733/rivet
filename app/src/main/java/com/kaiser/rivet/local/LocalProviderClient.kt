@@ -29,11 +29,15 @@ class LocalProviderClient(
     private val manager: LocalModelManager,
     private val app: Application,
 ) : ProviderClient {
-    override suspend fun listModels(): List<ModelInfo> = manager.installed.value.map {
-        ModelInfo(it.entry.id, it.entry.name, supportsVision = false)
+    override suspend fun listModels(): List<ModelInfo> {
+        manager.awaitLoaded()
+        return manager.installed.value.map {
+            ModelInfo(it.entry.id, it.entry.name, supportsVision = false)
+        }
     }
 
     override suspend fun testConnection(): TestResult {
+        manager.awaitLoaded()
         val entry = manager.entry(config.model)
             ?: return TestResult(false, "This local model isn't installed. Download it from Models.")
         if (!LlamaBridge.isAvailable()) {
@@ -49,6 +53,7 @@ class LocalProviderClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
+        manager.awaitLoaded()
         val entry = manager.entry(config.model)
             ?: throw ProviderError.ProviderMessage("This local model isn't installed. Download it again from Models.")
         if (request.tools.isNotEmpty()) {
@@ -87,7 +92,7 @@ class LocalProviderClient(
                     topP = 0.95f,
                     grammar = null,
                     owner = owner,
-                    expectExactPrompt = request.localExactPrompt,
+                    expectExactPrompt = true,
                     onToken = { delta ->
                         if (job?.isCancelled == true) {
                             manager.stopGeneration(owner)
@@ -127,7 +132,7 @@ class LocalProviderClient(
                         topP = 0.95f,
                         grammar = LocalToolProtocol.grammar(tools),
                         owner = owner,
-                        expectExactPrompt = request.localExactPrompt,
+                        expectExactPrompt = true,
                         onToken = {
                             if (job?.isCancelled == true) manager.stopGeneration(owner)
                         },

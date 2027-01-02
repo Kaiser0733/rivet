@@ -24,7 +24,7 @@ internal object PromptComposition {
         if (!local) return ComposedPrompt(base, eligible)
         val wire = LocalPrompt.wire(base, eligible, window, workspace)
         return ComposedPrompt(wire.system, wire.tools, localWirePrepared = true,
-            localExactPrompt = choice.mode == com.kaiser.rivet.storage.UserPromptMode.Custom)
+            localExactPrompt = true)
     }
 
     // The setting permits the current route, not disclosure to another account or endpoint.

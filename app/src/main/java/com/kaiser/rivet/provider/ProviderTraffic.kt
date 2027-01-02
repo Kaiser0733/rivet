@@ -4,7 +4,6 @@ import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.ContextBudget
 import com.kaiser.rivet.agent.SpendAccounting
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -12,6 +11,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -64,6 +64,7 @@ internal class ProviderTraffic(
     private val clock: () -> Long = ::monotonicMillis,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val jitter: () -> Double = { Random.nextDouble(0.85, 1.15) },
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
     private val lanes = ConcurrentHashMap<TrafficKey, Lane>()
@@ -89,6 +90,7 @@ internal class ProviderTraffic(
         val estimatedTokens: Long,
         val priority: TrafficPriority,
         internal val locked: Boolean,
+        internal val rawEstimatedTokens: Long? = null,
     )
 
     data class Snapshot(
@@ -177,6 +179,7 @@ internal class ProviderTraffic(
         estimatedTokens: Long,
         observer: RateWaitObserver? = null,
         errorForWait: ProviderError = ProviderError.RateLimited(),
+        rawEstimatedTokens: Long? = null,
     ): Lease? {
         val tokens = estimatedTokens.coerceAtLeast(1L)
         if (priority == TrafficPriority.Background) {
@@ -190,7 +193,7 @@ internal class ProviderTraffic(
                     val entry = Entry(now, tokens)
                     lane.entries.addLast(entry)
                     lane.backgroundInFlight++
-                    Lease(key, entry, tokens, priority, locked = false)
+                    Lease(key, entry, tokens, priority, locked = false, rawEstimatedTokens = rawEstimatedTokens)
                 }
             }
         }
@@ -210,7 +213,7 @@ internal class ProviderTraffic(
                             val entry = Entry(now, tokens)
                             lane.entries.addLast(entry)
                             lane.foregroundInFlight++
-                            Admission.Granted(Lease(key, entry, tokens, priority, locked))
+                            Admission.Granted(Lease(key, entry, tokens, priority, locked, rawEstimatedTokens))
                         }
                     }
                 }
@@ -268,10 +271,15 @@ internal class ProviderTraffic(
         lanes[key]?.limitRequestsPerMinute
     }
 
-    fun estimateTokens(key: TrafficKey, request: AgentRequest): Long = synchronized(lock) {
+    internal fun scaleEstimate(key: TrafficKey, rawTokens: Long): Long {
+        val raw = rawTokens.coerceAtLeast(1L)
+        val scale = synchronized(lock) { lanes[key]?.calibration ?: 1.0 }
+        return (raw * scale).toLong().coerceAtLeast(1L)
+    }
+
+    fun estimateTokens(key: TrafficKey, request: AgentRequest): Long {
         val raw = ContextBudget.estimateRequestTokens(request).coerceAtLeast(1L)
-        val scale = lanes[key]?.calibration ?: 1.0
-        (raw * scale).toLong().coerceAtLeast(1L)
+        return scaleEstimate(key, raw)
     }
 
     private fun actualTokens(usage: AgentUsage?, type: ProviderType, fallback: Long): Long {
@@ -295,17 +303,18 @@ internal class ProviderTraffic(
             if (tokenLimit != null && tokenLimit in 1..1_000_000_000L) {
                 lane.limitTokensPerMinute = tokenLimit
             }
+            val wallNow = wallClock()
             val remainingTokens = headerLong(headers, REMAINING_TOKEN_HEADERS)
-            val resetTokens = headerDurationMillis(header(headers, RESET_TOKEN_HEADERS))
-                ?: headerRetryAfterMs(header(headers, RESET_TOKEN_HEADERS))
+            val resetTokens = parseResetHeaderMillis(header(headers, RESET_TOKEN_HEADERS), wallNow)
             if (remainingTokens != null && remainingTokens <= 0L && resetTokens != null && resetTokens > 0L) {
-                lane.cooldownUntil = maxOf(lane.cooldownUntil, now + resetTokens)
+                val delayMs = minOf(resetTokens, MAX_RETRY_WAIT_MS)
+                lane.cooldownUntil = maxOf(lane.cooldownUntil, now + delayMs)
             }
             val remainingRequests = headerLong(headers, REMAINING_REQUEST_HEADERS)
-            val resetRequests = headerDurationMillis(header(headers, RESET_REQUEST_HEADERS))
-                ?: headerRetryAfterMs(header(headers, RESET_REQUEST_HEADERS))
+            val resetRequests = parseResetHeaderMillis(header(headers, RESET_REQUEST_HEADERS), wallNow)
             if (remainingRequests != null && remainingRequests <= 0L && resetRequests != null && resetRequests > 0L) {
-                lane.cooldownUntil = maxOf(lane.cooldownUntil, now + resetRequests)
+                val delayMs = minOf(resetRequests, MAX_RETRY_WAIT_MS)
+                lane.cooldownUntil = maxOf(lane.cooldownUntil, now + delayMs)
             }
         }
         if (error != null) {
@@ -333,7 +342,7 @@ internal class ProviderTraffic(
             }
             learnLimits(lane, headers, now, error)
             if (error != null && isTrafficFailure(error)) {
-                val retryAfter = error.retryAfterMs?.takeIf { it > 0L } ?: headers?.retryAfterMs()
+                val retryAfter = error.retryAfterMs?.takeIf { it > 0L } ?: headers?.retryAfterMs(wallClock())
                 if (retryAfter != null) {
                     val delayMs = minOf(retryAfter, MAX_RETRY_WAIT_MS)
                     lane.cooldownUntil = maxOf(lane.cooldownUntil, now + delayMs)
@@ -348,19 +357,17 @@ internal class ProviderTraffic(
     fun complete(lease: Lease, response: AgentResponse, request: AgentRequest, headers: Headers? = null) {
         val usage = response.usage
         val tokens = actualTokens(usage, lease.key.type, lease.estimatedTokens)
-        val now = clock()
+        val reported = usage?.contextInputTokens(lease.key.type)?.takeIf { it > 0L }
+        val raw = if (reported != null) {
+            (lease.rawEstimatedTokens ?: ContextBudget.estimateRequestTokens(request)).coerceAtLeast(1L)
+        } else null
         synchronized(lock) {
             val lane = lane(lease.key)
-            if (usage != null) {
-                val input = usage.contextInputTokens(lease.key.type)
-                val reported = input?.takeIf { it > 0L }
-                if (reported != null) {
-                    val raw = ContextBudget.estimateRequestTokens(request).coerceAtLeast(1L)
-                    val ratio = (reported.toDouble() / raw.toDouble()).coerceIn(0.25, 4.0)
-                    lane.calibration = ((lane.calibration * 3.0) + ratio) / 4.0
-                    val cache = (usage.cacheReadTokens ?: 0L) + (usage.cacheCreationTokens ?: 0L)
-                    lane.cacheReadRatio = ((lane.cacheReadRatio * 3.0) + (cache.toDouble() / reported.toDouble())) / 4.0
-                }
+            if (usage != null && reported != null && raw != null) {
+                val ratio = (reported.toDouble() / raw.toDouble()).coerceIn(0.25, 4.0)
+                lane.calibration = ((lane.calibration * 3.0) + ratio) / 4.0
+                val cache = (usage.cacheReadTokens ?: 0L) + (usage.cacheCreationTokens ?: 0L)
+                lane.cacheReadRatio = ((lane.cacheReadRatio * 3.0) + (cache.toDouble() / reported.toDouble())) / 4.0
             }
         }
         settle(lease, tokens, headers, error = null, success = true)
@@ -476,33 +483,6 @@ internal class ProviderTraffic(
 
         private fun headerLong(headers: Headers, names: Array<String>): Long? =
             header(headers, names)?.trim()?.replace(",", "")?.toLongOrNull()
-
-        private fun headerRetryAfterMs(value: String?): Long? =
-            value?.let { parseRetryAfter(it) }
-
-        private fun headerDurationMillis(value: String?): Long? {
-            val raw = value?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
-            if (raw.all { it.isDigit() }) {
-                val seconds = raw.toLongOrNull() ?: return null
-                return if (seconds < 100_000_000L) seconds * 1000L else seconds
-            }
-            val matcher = Regex("""(\d+(?:\.\d+)?)(ms|s|m|h)""").findAll(raw)
-            var total = 0.0
-            var found = false
-            for (match in matcher) {
-                found = true
-                val amount = match.groupValues[1].toDoubleOrNull() ?: return null
-                total += when (match.groupValues[2]) {
-                    "ms" -> amount
-                    "s" -> amount * 1000.0
-                    "m" -> amount * 60_000.0
-                    "h" -> amount * 3_600_000.0
-                    else -> return null
-                }
-            }
-            if (found) return total.toLong()
-            return headerRetryAfterMs(raw)
-        }
     }
 }
 
@@ -569,8 +549,11 @@ internal suspend fun ProviderTraffic.tracked(
     if (config.type == ProviderType.Local || request.purpose == RequestPurpose.Chess) return block()
     val key = trafficKey(config, request.model)
     val observer = coroutineContext[RateWaitObserver]
-    val estimate = estimateTokens(key, request)
-    val lease = admit(key, request.purpose.trafficPriority(), estimate, observer)
+    val raw = withContext(Dispatchers.Default) {
+        ContextBudget.estimateRequestTokens(request).coerceAtLeast(1L)
+    }
+    val estimate = scaleEstimate(key, raw)
+    val lease = admit(key, request.purpose.trafficPriority(), estimate, observer, rawEstimatedTokens = raw)
         ?: throw ProviderError.RateLimited(retryAfterMs = cooldownRemaining(key).takeIf { it > 0L } ?: 1_000L)
     val call = TrafficCall()
     try {

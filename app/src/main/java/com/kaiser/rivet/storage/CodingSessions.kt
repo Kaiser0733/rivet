@@ -133,9 +133,12 @@ internal class CodingSessions(
 
     override suspend fun load(): AgentSession = loadSelected(null)
 
-    suspend fun loadSelected(liveSessionId: String?): AgentSession = onDatabase { db ->
+    suspend fun loadSelected(liveSessionId: String?): AgentSession =
+        loadSelected { it == liveSessionId }
+
+    internal suspend fun loadSelected(isLive: (String) -> Boolean): AgentSession = onDatabase { db ->
         val id = activeId(db)
-        load(db, id, recover = id != liveSessionId)
+        load(db, id, recover = !isLive(id))
     }
 
     internal suspend fun <T> readAlarmDatabase(block: (SQLiteDatabase) -> T): T = onDatabase { block(it) }
@@ -781,13 +784,30 @@ internal class CodingSessions(
                 "id=?", arrayOf(id)) != 1) throw IllegalArgumentException("Unknown session")
     }
 
+    internal data class DeletedSessionResult(
+        val nextSession: AgentSession,
+        val revokedAlarm: AlarmTicket?,
+        val deletedMediaPaths: Set<String>,
+        val survivingMediaPaths: Set<String>,
+    )
+
     suspend fun delete(id: String): AgentSession = delete(id, liveSessionId = null)
 
-    suspend fun delete(id: String, liveSessionId: String?): AgentSession = onDatabase { db ->
+    suspend fun delete(id: String, liveSessionId: String?): AgentSession =
+        deleteForCleanup(id) { it == liveSessionId }.nextSession
+
+    internal suspend fun deleteForCleanup(
+        id: String,
+        isLive: (String) -> Boolean,
+    ): DeletedSessionResult = onDatabase { db ->
         val oldGap = runCatching { coverageGaps.marker(id) }.getOrNull()
+        var revokedAlarm: AlarmTicket? = null
+        var deletedMediaPaths: Set<String> = emptySet()
+        var survivingMediaPaths: Set<String> = emptySet()
         db.beginTransaction()
         try {
-            AlarmStore.revoke(db, id)
+            deletedMediaPaths = collectSessionMediaPaths(db, id)
+            revokedAlarm = AlarmStore.revoke(db, id)
             db.delete("metadata", "key=?", arrayOf("auto_title-$id"))
             db.delete("metadata", "key LIKE ?", arrayOf("presentation-$id/%"))
             db.delete("metadata", "key=?", arrayOf(turnMetricsKey(id)))
@@ -817,12 +837,42 @@ internal class CodingSessions(
                 putMeta(db, "auto_title-$it", "eligible")
             }
             if (activeId(db) == id) setActive(db, next)
+            survivingMediaPaths = collectAllSurvivingMediaPaths(db)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         coverageGaps.retire(id, oldGap)
         coverageRevision.update { it + 1 }
         val active = activeId(db)
-        load(db, active, recover = active != liveSessionId)
+        DeletedSessionResult(
+            nextSession = load(db, active, recover = !isLive(active)),
+            revokedAlarm = revokedAlarm,
+            deletedMediaPaths = deletedMediaPaths,
+            survivingMediaPaths = survivingMediaPaths,
+        )
+    }
+
+    private fun collectSessionMediaPaths(db: SQLiteDatabase, sessionId: String): Set<String> = buildSet {
+        for (table in listOf("events", "active_events", "composer_inbox")) {
+            db.rawQuery("SELECT payload FROM $table WHERE session_id=?", arrayOf(sessionId)).use { cursor ->
+                while (cursor.moveToNext()) {
+                    runCatching { decode(cursor.getString(0)) }.getOrNull()?.let { msg ->
+                        addAll(com.kaiser.rivet.chat.SessionMediaCleanup.collectMediaPaths(listOf(msg)))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectAllSurvivingMediaPaths(db: SQLiteDatabase): Set<String> = buildSet {
+        for (table in listOf("events", "active_events", "composer_inbox")) {
+            db.rawQuery("SELECT payload FROM $table", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    runCatching { decode(cursor.getString(0)) }.getOrNull()?.let { msg ->
+                        addAll(com.kaiser.rivet.chat.SessionMediaCleanup.collectMediaPaths(listOf(msg)))
+                    }
+                }
+            }
+        }
     }
 
     private fun archiveSessionTerm(id: String): String? {

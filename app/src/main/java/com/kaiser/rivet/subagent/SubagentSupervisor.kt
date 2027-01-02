@@ -62,6 +62,9 @@ internal class SubagentSupervisor(
     @Volatile
     private var currentPauseReason: RunPauseReason? = null
 
+    @Volatile
+    private var closed: Boolean = false
+
     private data class QueuedWorker(
         val worker: WorkerRecord,
         val brief: WorkerBrief,
@@ -411,13 +414,13 @@ internal class SubagentSupervisor(
             liveCloudWorkers.remove(worker.id)
             activeJobs.remove(worker.id, job)
         }
-        if (currentPauseReason != null || worker.id in userStoppedWorkers) job.cancel()
+        if (closed || currentPauseReason != null || worker.id in userStoppedWorkers) job.cancel()
         registered.complete(Unit)
     }
 
     private suspend fun drainQueue() {
         queueLock.withLock {
-            if (currentPauseReason != null) return@withLock
+            if (closed || currentPauseReason != null) return@withLock
             val iterator = queue.iterator()
             while (iterator.hasNext()) {
                 val queued = iterator.next()
@@ -583,7 +586,36 @@ internal class SubagentSupervisor(
         }
 
     fun cancel() {
+        closed = true
         activeJobs.values.forEach { it.cancel() }
+        val settledNow = mutableListOf<WorkerRecord>()
+        if (queueLock.tryLock()) {
+            try {
+                settledNow += drainQueuedAsStoppedLocked()
+            } finally {
+                queueLock.unlock()
+            }
+        }
+        scope.launch(NonCancellable) {
+            val remainder = queueLock.withLock { drainQueuedAsStoppedLocked() }
+            for (record in settledNow + remainder) {
+                services.workerStore.saveWorker(record)
+            }
+        }
+    }
+
+    private fun drainQueuedAsStoppedLocked(): List<WorkerRecord> {
+        val stopped = mutableListOf<WorkerRecord>()
+        val iterator = queue.iterator()
+        while (iterator.hasNext()) {
+            val queued = iterator.next()
+            iterator.remove()
+            val latest = workers[queued.worker.id] ?: queued.worker
+            val record = stoppedBeforeStart(latest)
+            updateWorker(record)
+            stopped += record
+        }
+        return stopped
     }
 
     private fun stoppedBeforeStart(worker: WorkerRecord): WorkerRecord {
