@@ -139,6 +139,35 @@ class AgentLoopRecoveryTest {
         assertTrue(AgentContext.validGroups(persisted))
     }
 
+    @Test fun outputLimitOnContextOverflowRetryStillClampsOnce() = runTest {
+        var requests = 0
+        var clamped: Int? = null
+        val loop = AgentLoop(
+            requestModel = { _, _, _ ->
+                requests++
+                when (requests) {
+                    1 -> throw ProviderError.ContextOverflow()
+                    2 -> throw ProviderError.OutputLimitExceeded(4096, 16_384)
+                    else -> AgentResponse(text = "Recovered after compact and clamp.")
+                }
+            },
+            prepareTool = { error("no tools expected") },
+            requestApproval = { false },
+            compactContext = { messages, force -> if (force) emptyList() else messages },
+            applyOutputLimit = { clamped = it },
+        )
+
+        val result = loop.run(
+            listOf(AgentMessage.user("Old"), AgentMessage.user("Current")),
+            emptyList(),
+        )
+
+        assertEquals(AgentStopReason.Completed, result.stopReason)
+        assertEquals(3, requests)
+        assertEquals(4096, clamped)
+        assertEquals("Recovered after compact and clamp.", result.messages.last().text)
+    }
+
     @Test fun networkFailureAfterPartialTextOnOutputLimitRetryPersistsPartialOnce() = runTest {
         var requests = 0
         var clamped: Int? = null

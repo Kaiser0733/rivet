@@ -194,20 +194,13 @@ class AgentLoop(
                         messages.addAll(reduced)
                     }
                     if (contextFootprint(messages.toList()) >= before) throw overflow
-                    requestWithRetry(streamed, retry = true)
-                } catch (limit: ProviderError.OutputLimitExceeded) {
-                    if (!allowRequestRetry || !limit.canClamp) throw limit
-                    try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { }
-                    val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
-                    if (streamed.isEmpty() && cap != null) {
-                        try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { throw limit }
-                        onRequestRetry()
+                    try {
                         requestWithRetry(streamed, retry = true)
-                    } else {
-                        throw limit
+                    } catch (limit: ProviderError.OutputLimitExceeded) {
+                        clampOutputLimit(limit, streamed)
                     }
+                } catch (limit: ProviderError.OutputLimitExceeded) {
+                    clampOutputLimit(limit, streamed)
                 }
             } catch (_: WorkspaceChangedDuringRetry) {
                 return result(AgentStopReason.WorkspaceChanged)
@@ -233,6 +226,23 @@ class AgentLoop(
                 throw e
             }
             return applyResponse(response)
+        }
+
+        private suspend fun clampOutputLimit(
+            limit: ProviderError.OutputLimitExceeded,
+            streamed: StringBuffer,
+        ): AgentResponse {
+            if (!allowRequestRetry || !limit.canClamp) throw limit
+            try { onOutputLimitObserved(limit) } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { }
+            val cap = limit.reportedLimitTokens?.takeIf { it > 0 }
+            if (streamed.isEmpty() && cap != null) {
+                try { applyOutputLimit(cap) } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { throw limit }
+                onRequestRetry()
+                return requestWithRetry(streamed, retry = true)
+            }
+            throw limit
         }
 
         private suspend fun recoverIncomplete(
