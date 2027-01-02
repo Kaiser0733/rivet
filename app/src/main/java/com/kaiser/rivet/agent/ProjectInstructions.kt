@@ -1,6 +1,7 @@
 package com.kaiser.rivet.agent
 
 import com.kaiser.rivet.workspace.SafWorkspace
+import com.kaiser.rivet.workspace.WorkspaceEntry
 import com.kaiser.rivet.workspace.WorkspaceFailure
 import com.kaiser.rivet.workspace.WorkspacePath
 import java.io.File
@@ -85,11 +86,81 @@ class ProjectInstructions(
                 }
             }
         }
-        for (directory in directories.take(MAX_DIRECTORIES)) {
+        val targeted = directories.take(MAX_DIRECTORIES)
+        val childSegments = HashMap<WorkspacePath, MutableSet<String>>()
+        for (directory in targeted) {
+            if (!directory.isRoot) {
+                childSegments.getOrPut(directory.parent()) { mutableSetOf() } += directory.name
+            }
+        }
+        val resolvedDirs = HashMap<WorkspacePath, Pair<WorkspaceEntry, Set<String>>>()
+        val unreadableDirs = HashSet<WorkspacePath>()
+        try {
+            val root = workspace.stat(WorkspacePath.ROOT)
+            if (root.directory) resolvedDirs[WorkspacePath.ROOT] = root to setOf(root.documentId)
+        } catch (error: WorkspaceFailure) {
+            if (error.reason != WorkspaceFailure.Reason.MISSING &&
+                error.reason != WorkspaceFailure.Reason.NOT_DIRECTORY) {
+                unreadableDirs += WorkspacePath.ROOT
+            }
+        }
+        for (directory in targeted) {
+            if (directory in unreadableDirs) {
+                val label = directory.value.ifEmpty { CANDIDATES.first() }
+                notices += "[$label: unreadable]"
+                sections += notices.last()
+                continue
+            }
+            val (entry, ancestors) = resolvedDirs[directory] ?: continue
+            val neededSegments = childSegments[directory].orEmpty()
+            val wantedNames = HashSet<String>(CANDIDATES.size + neededSegments.size).apply {
+                addAll(CANDIDATES)
+                addAll(neededSegments)
+            }
+            val matches = try {
+                workspace.matchingChildren(entry, wantedNames)
+            } catch (error: WorkspaceFailure) {
+                if (error.reason != WorkspaceFailure.Reason.MISSING &&
+                    error.reason != WorkspaceFailure.Reason.NOT_DIRECTORY) {
+                    val label = directory.value.ifEmpty { CANDIDATES.first() }
+                    notices += "[$label: unreadable]"
+                    sections += notices.last()
+                }
+                continue
+            }
+            val byName = matches.groupBy { it.path.name }
+            for (segment in neededSegments) {
+                val childPath = directory.child(segment)
+                val found = byName[segment].orEmpty()
+                when {
+                    found.isEmpty() -> Unit
+                    found.size > 1 -> unreadableDirs += childPath
+                    else -> {
+                        val child = found.single()
+                        if (child.directory) {
+                            if (child.documentId in ancestors) unreadableDirs += childPath
+                            else resolvedDirs[childPath] = child to (ancestors + child.documentId)
+                        }
+                    }
+                }
+            }
             CANDIDATES.forEachIndexed { index, name ->
+                val found = byName[name].orEmpty()
+                if (found.isEmpty()) return@forEachIndexed
                 val file = directory.child(name)
+                if (found.size > 1) {
+                    notices += "[${file.value}: unreadable]"
+                    sections += notices.last()
+                    return@forEachIndexed
+                }
+                val candidate = found.single()
+                if (candidate.documentId in ancestors) {
+                    notices += "[${file.value}: unreadable]"
+                    sections += notices.last()
+                    return@forEachIndexed
+                }
                 try {
-                    val content = workspace.readProjectInstruction(file, PER_FILE_BYTES)
+                    val content = workspace.readProjectInstruction(candidate, PER_FILE_BYTES)
                     add(file.value, content, directory.segments.size * CANDIDATES.size + index + 1)
                 } catch (error: WorkspaceFailure) {
                     when (error.reason) {

@@ -116,20 +116,22 @@ internal class AnthropicClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
-        val (messages, images) = if (request.purpose == RequestPurpose.Chess) {
-            source to request.chessImages
-        } else if (ProviderVisionAttachments.needsPreparation(source)) {
-            withContext(Dispatchers.IO) {
+        val (messages, images) = withContext(Dispatchers.IO) {
+            val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
+            if (request.purpose == RequestPurpose.Chess) {
+                source to request.chessImages
+            } else if (ProviderVisionAttachments.needsPreparation(source)) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
-            }
-        } else source to emptyMap()
-        val body = requestBody(request.copy(messages = messages), images)
-        val httpRequest = base(Endpoints.anthropicChat(config.baseUrl))
-            .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
-            .build()
+            } else source to emptyMap()
+        }
+        val (httpRequest, shot) = withContext(Dispatchers.Default) {
+            val body = requestBody(request.copy(messages = messages), images)
+            val built = base(Endpoints.anthropicChat(config.baseUrl))
+                .post(request.wireBody(body).toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            built to BrowserShotDelivery.attached(messages, images)
+        }
         val stream = AnthropicAgentStream(onReasoning, onDelta, request.model)
-        val shot = BrowserShotDelivery.attached(messages, images)
         return attempts.attempt(config, request, shot) { transport, facts ->
             stream.facts = facts
             val completed = withFinalUsage({ stream.finalUsage }) { transport.sse(httpRequest, onEvent = stream::accept) }

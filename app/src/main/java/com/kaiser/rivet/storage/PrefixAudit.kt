@@ -3,7 +3,11 @@ package com.kaiser.rivet.storage
 import com.kaiser.rivet.agent.AgentMessage
 import com.kaiser.rivet.agent.AgentRole
 import com.kaiser.rivet.agent.AgentToolDefinition
+import com.kaiser.rivet.agent.MessageProvenance
+import com.kaiser.rivet.chat.DurableMediaPaths
+import com.kaiser.rivet.plugin.PluginRegistry
 import com.kaiser.rivet.provider.ReasoningLevel
+import java.io.File
 import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -44,6 +48,8 @@ internal object PrefixAudit {
         val label = when (message.role) {
             AgentRole.User -> when {
                 message.internalContext != null -> "context:${message.internalContext.kind}"
+                message.provenance == MessageProvenance.Observation &&
+                    message.text.startsWith("Run journal · ") -> "observation:resume_journal"
                 message.provenance != null -> "observation:${message.provenance.name.lowercase()}"
                 else -> "user"
             }
@@ -53,6 +59,24 @@ internal object PrefixAudit {
             AgentRole.Context -> "context:${message.internalContext?.kind.orEmpty()}"
         }
         return MessageStamp(label, digest(message))
+    }
+
+    private fun fileFingerprint(rawPath: String?): String {
+        val path = rawPath?.takeIf { it.isNotBlank() } ?: return ""
+        val file = File(DurableMediaPaths.resolve(path))
+        if (!file.isFile) return "missing"
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    md.update(buf, 0, read)
+                }
+            }
+            md.digest().take(8).joinToString("") { "%02x".format(it.toInt() and 255) }
+        }.getOrDefault("unreadable")
     }
 
     // Hash only fields that can reach the provider wire. UI/composer metadata and
@@ -66,11 +90,11 @@ internal object PrefixAudit {
             }
             message.toolResults.forEach { result ->
                 part(result.callId); part(result.name); part(result.content)
-                part(result.error.toString()); part(result.imagePath.orEmpty()); part(result.imageMime.orEmpty())
+                part(result.error.toString()); part(result.imagePath.orEmpty()); part(fileFingerprint(result.imagePath)); part(result.imageMime.orEmpty())
                 result.presentedFiles.forEach { part(it.path); part(it.description); part(it.sha256.orEmpty()); part(it.unchanged.toString()) }
-                result.projectImages.forEach { part(it.path); part(it.cachePath) }
-                result.videoFrames.forEach { part(it.path); part(it.cachePath) }
-                result.mediaInputs.forEach { part(it.path); part(it.mime); part(it.modality.name) }
+                result.projectImages.forEach { part(it.path); part(it.cachePath); part(fileFingerprint(it.cachePath)) }
+                result.videoFrames.forEach { part(it.path); part(it.cachePath); part(fileFingerprint(it.cachePath)) }
+                result.mediaInputs.forEach { part(it.path); part(fileFingerprint(it.path)); part(it.mime); part(it.modality.name) }
             }
             message.internalContext?.let { context ->
                 part(context.kind); part(context.workspaceId.orEmpty()); part(context.scope)
@@ -79,9 +103,9 @@ internal object PrefixAudit {
                 context.projectFiles.forEach { file -> part(file.path); part(file.content); part(file.order.toString()) }
             }
             message.transportState?.let { part(it) }
-            message.userImagePath?.let { part(it) }
-            message.userImagePaths.forEach { part(it) }
-            message.mediaInputs.forEach { part(it.path); part(it.mime); part(it.modality.name) }
+            message.userImagePath?.let { part(it); part(fileFingerprint(it)) }
+            message.userImagePaths.forEach { part(it); part(fileFingerprint(it)) }
+            message.mediaInputs.forEach { part(it.path); part(fileFingerprint(it.path)); part(it.mime); part(it.modality.name) }
             message.videoAttachments.forEach { part(it.toString()) }
             message.reasoning?.let { reasoning ->
                 part(reasoning.provider); part(reasoning.model)
@@ -142,11 +166,15 @@ internal object PrefixAudit {
             if (previous.toolsHash != toolsHash) {
                 val added = current.toolNames.filterNot { it in previous.toolNames }
                 val removed = previous.toolNames.filterNot { it in current.toolNames }
+                val pluginBoundary = (added + removed).let { diff ->
+                    diff.isNotEmpty() && diff.all { it == PluginRegistry.TOOL }
+                }
                 add(buildString {
                     append("tools")
                     if (added.isNotEmpty()) append(" added:").append(added.joinToString(","))
                     if (removed.isNotEmpty()) append(" removed:").append(removed.joinToString(","))
                     if (added.isEmpty() && removed.isEmpty()) append(" schema")
+                    if (pluginBoundary) append(" (intentional plugin boundary)")
                 })
             }
         }
@@ -159,6 +187,8 @@ internal object PrefixAudit {
             !stable -> when {
                 env.isNotEmpty() -> env.joinToString(", ") + " changed" +
                     if (common < before.size || common < after.size) " at message $common" else ""
+                common < before.size && common < after.size && before[common].label == "observation:resume_journal" ->
+                    "message $common changed (intentional resume boundary): ${before[common].label} -> ${after[common].label}"
                 common < before.size && common < after.size ->
                     "message $common changed: ${before[common].label} -> ${after[common].label}"
                 after.size < before.size ->

@@ -100,52 +100,54 @@ internal class ChatGptPlanClient(
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
     ): AgentResponse {
-        val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
-        val (messages, images) = if (ProviderVisionAttachments.needsPreparation(source)) {
-            withContext(Dispatchers.IO) {
+        val (messages, images) = withContext(Dispatchers.IO) {
+            val source = ProviderMediaAttachments.prepare(wireMessages(request.messages), config, request.model).messages
+            if (ProviderVisionAttachments.needsPreparation(source)) {
                 ProviderVisionAttachments.prepare(source, VisionCapability.assess(config))
-            }
-        } else source to emptyMap()
-        // GPT-6.2+ renders top-level instructions after the last cacheable boundary.
-        val prefix = config.nativePlan && request.model in prefixModels
-        val tools = if (prefix) request.tools.sortedBy { it.name } else request.tools
-        val body = buildJsonObject {
-            put("model", request.model)
-            if (!prefix && request.system.isNotEmpty()) put("instructions", request.system)
-            put("store", false)
-            put("stream", true)
-            put("input", buildJsonArray {
-                if (prefix && request.system.isNotEmpty()) add(buildJsonObject {
-                    put("role", "developer")
-                    put("content", request.system)
-                })
-                messages.forEach { message ->
-                    responsesInputItems(message, images).forEach(::add)
-                }
-            })
-            if (tools.isNotEmpty()) put("tools", buildJsonArray {
-                tools.forEach { tool -> add(buildJsonObject {
-                    put("type", "function")
-                    put("name", tool.name)
-                    put("description", tool.description)
-                    put("parameters", if (prefix) stableSchema(tool.parameters) else tool.parameters)
-                }) }
-            })
-            responsesEffort(request.reasoning)?.let { effort ->
-                put("reasoning", buildJsonObject { put("effort", effort) })
-            }
-            // SIWC preview rejects output caps. Manual values still reserve local context space.
-            if (!config.nativePlan) config.resolvedManualMaxOutputTokens(request.model)?.let {
-                put("max_output_tokens", it)
-            }
+            } else source to emptyMap()
         }
-        val httpRequest = base(Endpoints.openAiResponses(config.baseUrl))
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+        val (httpRequest, shot) = withContext(Dispatchers.Default) {
+            // GPT-6.2+ renders top-level instructions after the last cacheable boundary.
+            val prefix = config.nativePlan && request.model in prefixModels
+            val tools = if (prefix) request.tools.sortedBy { it.name } else request.tools
+            val body = buildJsonObject {
+                put("model", request.model)
+                if (!prefix && request.system.isNotEmpty()) put("instructions", request.system)
+                put("store", false)
+                put("stream", true)
+                put("input", buildJsonArray {
+                    if (prefix && request.system.isNotEmpty()) add(buildJsonObject {
+                        put("role", "developer")
+                        put("content", request.system)
+                    })
+                    messages.forEach { message ->
+                        responsesInputItems(message, images).forEach(::add)
+                    }
+                })
+                if (tools.isNotEmpty()) put("tools", buildJsonArray {
+                    tools.forEach { tool -> add(buildJsonObject {
+                        put("type", "function")
+                        put("name", tool.name)
+                        put("description", tool.description)
+                        put("parameters", if (prefix) stableSchema(tool.parameters) else tool.parameters)
+                    }) }
+                })
+                responsesEffort(request.reasoning)?.let { effort ->
+                    put("reasoning", buildJsonObject { put("effort", effort) })
+                }
+                // SIWC preview rejects output caps. Manual values still reserve local context space.
+                if (!config.nativePlan) config.resolvedManualMaxOutputTokens(request.model)?.let {
+                    put("max_output_tokens", it)
+                }
+            }
+            val built = base(Endpoints.openAiResponses(config.baseUrl))
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            built to BrowserShotDelivery.attached(messages, images)
+        }
         val stream = ResponsesAgentStream(onReasoning = onReasoning, onDelta = onDelta, model = request.model)
         val exchanges = if (config.nativePlan) PlanExchanges() else null
         try {
-            val shot = BrowserShotDelivery.attached(messages, images)
             return attempts.attempt(config, request, shot, exchanges) { transport, facts ->
                 stream.facts = facts
                 transport.responsesSse(httpRequest, onEvent = stream::acceptEvent)

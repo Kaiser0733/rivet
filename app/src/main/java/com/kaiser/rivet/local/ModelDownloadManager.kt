@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,25 +122,51 @@ class ModelDownloadManager(
     private val app: Application,
     private val models: LocalModelManager,
 ) {
-    private val root = File(app.filesDir, "local-models").apply { mkdirs() }
+    private val root = File(app.filesDir, "local-models")
     private val journal = File(root, "downloads.json")
-    private val prefs = app.getSharedPreferences("local-models", Application.MODE_PRIVATE)
+    private val prefs by lazy { app.getSharedPreferences("local-models", Application.MODE_PRIVATE) }
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val jobsLock = Any()
-    private val _jobs = MutableStateFlow(load())
+    private val initialLoad = CompletableDeferred<Unit>()
+    private val _jobs = MutableStateFlow<Map<String, DownloadJob>>(emptyMap())
     val jobs: StateFlow<Map<String, DownloadJob>> = _jobs.asStateFlow()
     private var runner: Job? = null
     private var runSequence = 0L
     @Volatile private var activeToken = 0L
     @Volatile private var activeCall: Call? = null
     @Volatile private var activeId: String? = null
+
+    init {
+        scope.launch {
+            try {
+                // Wait for installed models before filtering crash-after-install journal rows.
+                models.awaitLoaded()
+                val loaded = load()
+                synchronized(jobsLock) {
+                    if (_jobs.value.isEmpty()) {
+                        _jobs.value = loaded
+                    } else {
+                        _jobs.value = loaded + _jobs.value
+                    }
+                }
+            } finally {
+                initialLoad.complete(Unit)
+            }
+        }
+    }
+
+    internal suspend fun awaitLoaded() {
+        initialLoad.await()
+    }
 
     var wifiOnly: Boolean
         get() = prefs.getBoolean("wifi_only", true)
@@ -415,6 +442,7 @@ class ModelDownloadManager(
             }
             set((_jobs.value[id] ?: job).copy(etag = existingEtag ?: etag,
                 total = total, updatedAt = System.currentTimeMillis()))
+            part.parentFile?.mkdirs()
             FileOutputStream(part, rangeStart > 0).use { output ->
                 copy(response.body!!.byteStream(), output, part, total, id, token)
             }
@@ -480,6 +508,7 @@ class ModelDownloadManager(
             }
         }
         val target = models.fileFor(job.entry)
+        target.parentFile?.mkdirs()
         if (target.exists()) target.delete()
         if (!part.renameTo(target)) {
             part.copyTo(target, overwrite = true)

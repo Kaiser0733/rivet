@@ -19,6 +19,7 @@ import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.MessageProvenance
 import com.kaiser.rivet.agent.isHumanUserTurn
+import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -891,7 +892,10 @@ class AlarmDeliveryTest {
             assertEquals(4 + attempt, calls.size)
             vm.retryVisibleFailure(shown)
             vm.retryVisibleFailure(shown)
-            vm.uiState.first { !it.streaming && calls.size >= 5 + attempt }
+            vm.uiState.first {
+                !it.streaming && calls.size >= 5 + attempt &&
+                    (attempt == 1 || it.errorAction == ChatErrorAction.ResumeAlarm)
+            }
             registry.activeRuns.first { it.isEmpty() }
             assertEquals(5 + attempt, calls.size)
             val resume = calls.last()

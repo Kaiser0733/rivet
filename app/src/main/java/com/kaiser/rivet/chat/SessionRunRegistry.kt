@@ -8,6 +8,8 @@ import com.kaiser.rivet.agent.AgentRunControl
 import com.kaiser.rivet.runtime.ManagedProcesses
 import com.kaiser.rivet.storage.CodingSessionHeader
 import com.kaiser.rivet.storage.CodingSessions
+import com.kaiser.rivet.subagent.SubagentSupervisor
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +31,7 @@ internal class SessionRunRegistry(app: Application) {
     val active = MutableStateFlow<SessionRun?>(null)
     // Single-transcript persistence can run without a stored conversation ID.
     val activeRuns = MutableStateFlow<Map<String?, SessionRun>>(emptyMap())
+    val backgroundWorkers = MutableStateFlow<Map<SubagentSupervisor, SessionRun>>(emptyMap())
     val unseen = MutableStateFlow<Set<String>>(emptySet())
     private val queued = MutableStateFlow<Map<String?, WaitingTurn>>(emptyMap())
     val history = MutableStateFlow<List<CodingSessionHeader>?>(null)
@@ -36,7 +39,7 @@ internal class SessionRunRegistry(app: Application) {
         private set
     private data class ViewedChat(val sessionId: String?, val project: String?, val run: SessionRun?)
 
-    private val visible = mutableMapOf<Any, ViewedChat>()
+    private val visible = ConcurrentHashMap<Any, ViewedChat>()
     val approvals = AgentApprovalGate(elapsedNanos = SystemClock::elapsedRealtimeNanos)
 
     init {
@@ -86,7 +89,22 @@ internal class SessionRunRegistry(app: Application) {
     fun activeCount(): Int = activeRuns.value.size
     fun isQueued(sessionId: String?): Boolean = sessionId in queued.value
     fun waitingTurn(id: String?): WaitingTurn? = queued.value[id]
-    fun liveOwner(id: String?): SessionRun? = activeRuns.value[id] ?: waitingTurn(id)?.owner
+    fun liveOwner(id: String?): SessionRun? =
+        activeRuns.value[id]
+            ?: waitingTurn(id)?.owner
+            ?: backgroundWorkerOwner(id)
+
+    fun backgroundWorkerOwner(id: String?): SessionRun? =
+        id?.let { target -> backgroundWorkers.value.values.firstOrNull { it.value.currentSessionId == target } }
+
+    fun liveSessionIds(): Set<String> = buildSet {
+        activeRuns.value.keys.filterNotNullTo(this)
+        queued.value.keys.filterNotNullTo(this)
+        backgroundWorkers.value.values.mapNotNullTo(this) { it.value.currentSessionId }
+    }
+
+    fun isVisible(owner: SessionRun): Boolean = visible.values.any { it.run === owner }
+
     fun nextLocalTurn() = queued.value.values.firstNotNullOfOrNull { it as? WaitingTurn.Local }
 
     @Synchronized

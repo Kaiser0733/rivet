@@ -8,10 +8,14 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.storage.ProviderStore
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -57,14 +61,16 @@ private data class LocalStateDocument(
 
 /** Owns the GGUF files, installed-model metadata, and the one native model slot. */
 class LocalModelManager(val app: Application) {
-    private val root = File(app.filesDir, "local-models").apply { mkdirs() }
+    private val root = File(app.filesDir, "local-models")
     private val stateFile = File(root, "installed.json")
-    private val providers = ProviderStore(app)
+    private val providers by lazy { ProviderStore(app) }
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
     private val nativeLock = Any()
+    private val initialLoad = CompletableDeferred<Unit>()
 
-    private val _installed = MutableStateFlow(loadInstalled())
+    private val _installed = MutableStateFlow<List<InstalledLocalModel>>(emptyList())
     val installed: StateFlow<List<InstalledLocalModel>> = _installed.asStateFlow()
     private val _loadedId = MutableStateFlow<String?>(null)
     val loadedId: StateFlow<String?> = _loadedId.asStateFlow()
@@ -75,6 +81,28 @@ class LocalModelManager(val app: Application) {
     @Volatile private var active: LoadedLocal? = null
     @Volatile private var generatingOwner: Any? = null
     @Volatile private var requestedContextTokens: Int? = null
+
+    init {
+        scope.launch {
+            try {
+                val loaded = loadInstalled()
+                synchronized(stateLock) {
+                    if (_installed.value.isEmpty()) {
+                        _installed.value = loaded
+                    } else {
+                        val existingIds = _installed.value.map { it.entry.id }.toSet()
+                        _installed.value = loaded.filterNot { it.entry.id in existingIds } + _installed.value
+                    }
+                }
+            } finally {
+                initialLoad.complete(Unit)
+            }
+        }
+    }
+
+    internal suspend fun awaitLoaded() {
+        initialLoad.await()
+    }
 
     internal interface NativeRunner {
         fun isAvailable(): Boolean = LlamaBridge.isAvailable()
@@ -156,6 +184,7 @@ class LocalModelManager(val app: Application) {
 
     /** Registers one local provider per installed GGUF; removes providers whose file disappeared. */
     suspend fun syncProviders(selectEntry: LocalModelEntry? = null) {
+        awaitLoaded()
         val current = providers.configSnapshot()
         val models = _installed.value
         val wanted = models.map { entry -> mergedProviderConfig(entry.entry, current) }
@@ -184,6 +213,7 @@ class LocalModelManager(val app: Application) {
     }
 
     suspend fun install(entry: LocalModelEntry, byo: Boolean, checksumVerified: Boolean) {
+        awaitLoaded()
         withContext(Dispatchers.IO) {
             val file = fileFor(entry)
             if (!file.isFile || file.length() != entry.size) {
@@ -205,6 +235,7 @@ class LocalModelManager(val app: Application) {
     }
 
     suspend fun remove(entry: LocalModelEntry) {
+        awaitLoaded()
         val remainingLoaded = withContext(Dispatchers.IO) {
             val loaded = synchronized(nativeLock) {
                 if (active?.entry?.id == entry.id) closeLocked()
@@ -225,6 +256,7 @@ class LocalModelManager(val app: Application) {
     }
 
     /** Loads B only after freeing A, all under one lock. */
+    @Suppress("UNUSED_PARAMETER")
     fun generate(
         entry: LocalModelEntry,
         prompt: String,
@@ -233,17 +265,15 @@ class LocalModelManager(val app: Application) {
         topP: Float,
         grammar: String?,
         owner: Any? = null,
-        expectExactPrompt: Boolean = false,
+        expectExactPrompt: Boolean = true,
         onToken: (String) -> Unit,
     ): String = synchronized(nativeLock) {
         val model = ensureLoadedLocked(entry)
-        if (expectExactPrompt) {
-            // Older packaged native builds can trim an oversized middle. Use that exact
-            // tokenizer with the loaded context before sending any chosen text to generation.
-            val room = checkNotNull(active).contextTokens - maxTokens.coerceAtLeast(64)
-            val tokens = runner.promptTokens(model, prompt)
-            if (tokens !in 1..room) throw LocalPromptCapacityUnavailable()
-        }
+        // Always check the templated prompt against the loaded context so neither
+        // current nor older native builds silently drop middle tokens.
+        val room = checkNotNull(active).contextTokens - maxTokens.coerceAtLeast(64)
+        val tokens = runner.promptTokens(model, prompt)
+        if (tokens !in 1..room) throw LocalPromptCapacityUnavailable()
         generatingOwner = owner
         try {
             runner.generate(model, prompt, maxTokens, temperature, topP, grammar, onToken)
@@ -290,7 +320,7 @@ class LocalModelManager(val app: Application) {
         // Models installed before this build have no training context yet.
         // Read it once, outside the provider store, and persist it for the
         // next activation. This is a header read, not a model load.
-        if (installedFor(entry.id)?.trainingContextTokens == null) {
+        if (installedFor(entry.id)?.let { it.trainingContextTokens == null } == true) {
             GgufMetadata.read(file)?.let { header ->
                 synchronized(stateLock) {
                     val next = _installed.value.map {
@@ -354,6 +384,7 @@ class LocalModelManager(val app: Application) {
 
     private fun persist(models: List<InstalledLocalModel>) {
         runCatching {
+            root.mkdirs()
             val temp = File(root, "installed.json.tmp")
             temp.writeText(json.encodeToString(LocalStateDocument.serializer(),
                 LocalStateDocument(installed = models)))

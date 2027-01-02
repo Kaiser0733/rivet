@@ -7,6 +7,7 @@ import com.kaiser.rivet.agent.AgentResponse
 import com.kaiser.rivet.agent.AgentUsage
 import com.kaiser.rivet.agent.SpendAccounting
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
@@ -33,7 +34,10 @@ internal fun ProviderClient.metered(record: suspend (AgentUsage, Boolean) -> Uni
                 }
                 throw e
             }
-            withContext(NonCancellable) { record(response.usage ?: estimate(request, response), response.usage == null) }
+            val usage = response.usage ?: withContext(Dispatchers.Default + NonCancellable) {
+                estimate(request, response)
+            }
+            withContext(NonCancellable) { record(usage, response.usage == null) }
             return response
         }
     }

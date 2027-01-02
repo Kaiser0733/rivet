@@ -111,6 +111,14 @@ class SafWorkspace(
         val entry = resolve(path)
         WorkspaceText.decode(read(entry, maxBytes))
     }
+    internal suspend fun readProjectInstruction(entry: WorkspaceEntry, maxBytes: Int): String = io {
+        require(maxBytes in 1..WorkspaceText.MAX_BYTES)
+        WorkspaceText.decode(read(entry, maxBytes))
+    }
+    internal suspend fun matchingChildren(parent: WorkspaceEntry, names: Set<String>): List<WorkspaceEntry> = io {
+        if (names.isEmpty()) emptyList()
+        else childQuery(parent, Int.MAX_VALUE) { it.path.name in names }
+    }
     suspend fun readCreatedFile(path: WorkspacePath): TextSnapshot = io {
         val entry = resolve(path)
         val bytes = read(entry, WorkspaceText.MAX_BYTES, checkMime = false)

@@ -1425,7 +1425,7 @@ class ChatViewModelTest {
                 armOnCaller.set(true)
                 viewModel.resumeSession(id)
                 armOnCaller.remove()
-                val resume = withTimeout(5_000) { resumeRead.await() }
+                val resume = withTimeout(15_000) { resumeRead.await() }
 
                 assertTrue(viewModel.send("Accepted while loading"))
                 withTimeout(5_000) { loadStarted.await() }

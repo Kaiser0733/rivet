@@ -30,8 +30,9 @@ import com.kaiser.rivet.storage.CodingSessions
 import com.kaiser.rivet.storage.PromptPresetStore
 import com.kaiser.rivet.ui.RivetTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -140,8 +141,10 @@ class PresetPasteJiTTest {
                 shadowOf(Looper.getMainLooper()).idle()
             }
             runBlocking { library.custom.first().find { it.name == name }?.let { library.remove(it.id, it.revision()) } }
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
+            runBlocking {
+                chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+                chat.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
+            }
             Dispatchers.resetMain()
         }
     }

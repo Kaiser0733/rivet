@@ -529,8 +529,8 @@ class ChatViewModel internal constructor(
         get() = selectedState.activeSupervisor
         set(value) { selectedState.activeSupervisor = value }
 
-    private val backgroundWorkers = MutableStateFlow<Map<SubagentSupervisor, SessionRun>>(emptyMap())
-    internal val backgroundWorkersRunning = backgroundWorkers.map { it.isNotEmpty() }.distinctUntilChanged()
+    private val backgroundWorkers get() = runRegistry.backgroundWorkers
+    internal val backgroundWorkersRunning = runRegistry.backgroundWorkers.map { it.isNotEmpty() }.distinctUntilChanged()
     private val selectedRun = MutableStateFlow(SessionRun())
     private val selectedState get() = selectedRun.value
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -1183,7 +1183,10 @@ class ChatViewModel internal constructor(
             val ticket = generation
             val modelEditAtLoad = modelEdit
             val (restored, history) = try {
-                val restored = sessions?.loadSelected(liveSession?.value?.currentSessionId) ?: sessionStore.load()
+                val restored = sessions?.loadSelected { id ->
+                    id in runRegistry.liveSessionIds() ||
+                        (selectedState.value.currentSessionId == id && selectedState.value.streaming)
+                } ?: sessionStore.load()
                 restored to sessions?.list().orEmpty()
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) {
@@ -1489,6 +1492,7 @@ class ChatViewModel internal constructor(
             _packChoices.value = emptyList()
         }
         selectedRun.value = owner
+        owner.flushPreview?.invoke()
         wakeInbox(owner)
     }
 
@@ -3346,7 +3350,7 @@ class ChatViewModel internal constructor(
             streamingText = "", streamingReasoning = "", toolLifecycle = emptyList(),
             commandRunning = false, error = null, errorAction = null, notice = notice,
             interruptedTurn = false) }
-        runRegistry.scope.launch {
+        owner.localQueuePersistJob = runRegistry.scope.launch {
             try {
                 val durable = if (acceptedUser != null && owner.activeMessages.lastOrNull() != acceptedUser) {
                     (owner.activeMessages + acceptedUser).also { owner.activeMessages = it }
@@ -3365,7 +3369,26 @@ class ChatViewModel internal constructor(
                 entry.lookup.cancel()
                 "Stopped before the turn started."
             }
-            is WaitingTurn.Local -> "Stopped before the queued turn started."
+            is WaitingTurn.Local -> {
+                val persistJob = owner.localQueuePersistJob
+                val sessionId = owner.value.currentSessionId
+                val stoppedAt = owner.stopGeneration
+                runRegistry.scope.launch {
+                    try {
+                        persistJob?.join()
+                        if (owner.stopGeneration == stoppedAt &&
+                            !runRegistry.isActive(owner) &&
+                            !runRegistry.isQueued(sessionId)
+                        ) {
+                            withContext(NonCancellable) {
+                                runCatching { owner.markTurnInterrupted(false) }
+                                runCatching { sessions?.clearInterruptedNow(sessionId) }
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                }
+                "Stopped before the queued turn started."
+            }
         }
         owner.update { it.copy(streaming = false, activity = null, notice = notice) }
         return true
@@ -4190,7 +4213,7 @@ class ChatViewModel internal constructor(
                 if (workspaceId != null && workspace != null && checkpoints != null &&
                     !chatOnly && (!builtIn || browserTools != null)) {
                     turnSupport("worker supervisor") {
-                        val scopeJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+                        val scopeJob = SupervisorJob(runRegistry.scope.coroutineContext[Job])
                         supervisorScopeJob = scopeJob
                         val supervisorServices = ChatSupervisorServices.createServices(
                             workspaceId = workspaceId, runId = currentSessionRun()?.id ?: UUID.randomUUID().toString(),
@@ -4574,6 +4597,30 @@ class ChatViewModel internal constructor(
                     var failedReasoning = ""
                     var replayReasoning = snapshot.config.model !in snapshot.config.reasoningReplayBlocked
                     val textWindow = PreviewWindow()
+                    fun publishReasoning(force: Boolean = false) {
+                        if (runRegistry.isActive(owner) && !userCancelled && reasoningPreview.isNotEmpty() &&
+                            (force || runRegistry.isVisible(owner))
+                        ) {
+                            val preview = reasoningPreview.toString()
+                            if (owner.value.streamingReasoning != preview) {
+                                owner.update { it.copy(streamingReasoning = preview) }
+                            }
+                        }
+                    }
+                    fun publishText(force: Boolean = false) {
+                        if (runRegistry.isActive(owner) && !userCancelled && streamPreview.isNotEmpty() &&
+                            (force || runRegistry.isVisible(owner))
+                        ) {
+                            val preview = streamPreview.toString()
+                            if (owner.value.streamingText != preview) {
+                                owner.update { it.copy(streamingText = preview, streamingTextId = streamId) }
+                            }
+                        }
+                    }
+                    owner.flushPreview = {
+                        publishReasoning(force = true)
+                        publishText(force = true)
+                    }
 
                     suspend fun persistLearning(learning: com.kaiser.rivet.provider.ModelLimitLearning) {
                         runCatching {
@@ -4622,14 +4669,6 @@ class ChatViewModel internal constructor(
                                     runtimePhase?.log("model request first token")
                                 }
                             }
-                            fun publishReasoning() {
-                                if (runRegistry.isActive(owner) && !userCancelled && reasoningPreview.isNotEmpty()) {
-                                    val preview = reasoningPreview.toString()
-                                    if (owner.value.streamingReasoning != preview) {
-                                        owner.update { it.copy(streamingReasoning = preview) }
-                                    }
-                                }
-                            }
                             if (!promptLocked && alarm == null && sessionId != null) {
                                 sessions?.lockPromptPresetForRequest(sessionId, choice)
                                 promptLocked = true
@@ -4642,18 +4681,21 @@ class ChatViewModel internal constructor(
                                     firstToken(delta)
                                     if (delta.isNotEmpty()) {
                                         reasoningPreview.append(delta)
-                                        if (reasoningWindow.shouldPublish(System.nanoTime())) publishReasoning()
+                                        if (runRegistry.isVisible(owner) && reasoningWindow.shouldPublish(System.nanoTime())) {
+                                            publishReasoning()
+                                        }
                                     }
                                 },
                                 onDelta = { delta ->
                                     firstToken(delta)
                                     if (delta.isNotEmpty() && !answerStarted) {
                                         answerStarted = true
-                                        publishReasoning()
+                                        if (runRegistry.isVisible(owner)) publishReasoning()
                                     }
                                     onText(delta)
                                 },
                             )
+                            var effectiveRequest = request
                             val response = try {
                                 try { stream(request) } catch (e: ProviderError) {
                                     providerTraffic.recordFailure(snapshot.config, request, e)
@@ -4670,32 +4712,30 @@ class ChatViewModel internal constructor(
                                     }
                                     reasoningPreview.setLength(0)
                                     failedReasoning = ""
-                                    stream(request.copy(replayReasoning = false))
+                                    effectiveRequest = request.copy(replayReasoning = false)
+                                    stream(effectiveRequest)
                                 }
                             } finally { runtimePhase?.log("model request end") }
                             resumeNote = null
-                            publishReasoning()
-                            if (runRegistry.isActive(owner) && !userCancelled) {
-                                val text = streamPreview.toString()
-                                if (text.isNotEmpty() && owner.value.streamingText != text) {
-                                    owner.update { it.copy(streamingText = text, streamingTextId = streamId) }
-                                }
+                            if (runRegistry.isVisible(owner)) {
+                                publishReasoning()
+                                publishText()
                             }
                             if (sessionId != null) {
                                 try { sessions?.recordUsageWithoutAnchor(sessionId, turnId,
                                     snapshot.config.id, snapshot.config.model,
-                                    response.usage, request.messages, request.system, request.tools,
-                                    snapshot.config.baseUrl, snapshot.config.type, request.reasoning,
-                                    request.replayReasoning) }
+                                    response.usage, effectiveRequest.messages, effectiveRequest.system, effectiveRequest.tools,
+                                    snapshot.config.baseUrl, snapshot.config.type, effectiveRequest.reasoning,
+                                    effectiveRequest.replayReasoning) }
                                 catch (e: CancellationException) { throw e
                                 } catch (_: Exception) { /* A completed provider response remains usable if usage storage fails. */ }
                             }
                             if (runRegistry.isActive(owner)) {
-                                val meter = readContextMeter(snapshot.config, request)
+                                val meter = readContextMeter(snapshot.config, effectiveRequest)
                                 owner.update { it.copy(contextMeter = meter) }
                             }
                             response.usage?.inputTokens?.let { observed ->
-                                context.observeReportedUsage(ContextBudget.estimateRequestTokens(request), observed)
+                                context.observeReportedUsage(ContextBudget.estimateRequestTokens(effectiveRequest), observed)
                                 ModelLimitLearningPolicy.observeUsage(
                                     snapshot.config, snapshot.config.model, observed,
                                 )?.let { persistLearning(it) }
@@ -4856,8 +4896,9 @@ class ChatViewModel internal constructor(
                         contextFootprint = { candidate -> context.footprint(candidate) },
                         contextUpdates = { candidate ->
                             if (project != null && workspaceId != null) {
-                                turnSupport("project instructions") { project.load(observedPaths, omittedObservedPaths) }
-                                    ?.let { instructions = it }
+                                turnSupport("project instructions") {
+                                    projectDeadline(5_000) { project.load(observedPaths, omittedObservedPaths) }
+                                }?.let { instructions = it }
                             }
                             (turnSupport("project context") {
                                 projectContext(movedHistory?.view(candidate) ?: candidate)
@@ -4877,9 +4918,8 @@ class ChatViewModel internal constructor(
                                 onText = { delta ->
                                     streamPreview.append(delta)
                                     if (runRegistry.isActive(owner) && !userCancelled && delta.isNotEmpty() &&
-                                        textWindow.shouldPublish(System.nanoTime())) {
-                                        val preview = streamPreview.toString()
-                                        owner.update { it.copy(streamingText = preview, streamingTextId = streamId) }
+                                        runRegistry.isVisible(owner) && textWindow.shouldPublish(System.nanoTime())) {
+                                        publishText()
                                     }
                                 },
                                 reasoningNow = ::liveReasoning,
@@ -5070,6 +5110,7 @@ class ChatViewModel internal constructor(
                         val cause = turnFailure(e, alarm != null)
                         stableFailure(durable, cause.text, ChatErrorAction.RetryTurn, details = cause.details)
                     } finally {
+                        owner.flushPreview = null
                         val supervisor = activeSupervisor
                         if (completedCoordinator && !userCancelled && !pauseRequested && supervisor != null) {
                             finishWorkersInBackground(owner, supervisor, supervisorCollector, supervisorScopeJob)
@@ -5078,10 +5119,11 @@ class ChatViewModel internal constructor(
                             withContext(NonCancellable) {
                                 if (userCancelled || pauseRequested) supervisorScopeJob?.cancel()
                                 supervisor?.cancel()
-                                supervisor?.joinAll()
+                                withContext(Dispatchers.Default) {
+                                    kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
+                                }
                                 supervisorCollector?.cancel()
                                 supervisorScopeJob?.cancel()
-                                kotlinx.coroutines.withTimeoutOrNull(3_000L) { supervisor?.joinAll() }
                             }
                         }
                         activeSupervisor = null
@@ -5689,7 +5731,7 @@ class ChatViewModel internal constructor(
         owner: SessionRun, supervisor: SubagentSupervisor, collector: Job?, scope: Job?,
     ) {
         backgroundWorkers.update { it + (supervisor to owner) }
-        viewModelScope.launch {
+        runRegistry.scope.launch {
             suspend fun publishResults() = withContext(NonCancellable) {
                 val ownerState = owner.value
                 val sessionId = ownerState.currentSessionId ?: return@withContext
@@ -5716,7 +5758,7 @@ class ChatViewModel internal constructor(
     }
 
     fun stopSubagent(workerId: String) {
-        viewModelScope.launch {
+        runRegistry.scope.launch {
             val owner = selectedState
             val background = backgroundWorkers.value.keys.firstOrNull { supervisor ->
                 supervisor.state.value.any { it.id == workerId }
@@ -5971,15 +6013,54 @@ class ChatViewModel internal constructor(
         }
     }
 
+    private fun inMemorySurvivingMediaPaths(excludingSessionId: String): Set<String> = buildSet {
+        val app = getApplication<Application>()
+        for ((sid, list) in _composerAttachments.value) {
+            if (sid == excludingSessionId) continue
+            val folder = SharedFileCopy.sessionInbox(app, sid)
+            for (att in list) {
+                add(File(folder, att.name).absolutePath)
+                addAll(att.frames)
+                att.media.forEach { add(it.path) }
+            }
+        }
+        for ((sid, draft) in _sharedContent.value) {
+            if (sid == excludingSessionId) continue
+            val folder = SharedFileCopy.sessionInbox(app, sid)
+            draft.imageName?.let { add(File(folder, it).absolutePath) }
+            draft.attachmentPath?.removePrefix("inbox/")?.takeIf { it.isNotBlank() }?.let {
+                add(File(folder, it).absolutePath)
+            }
+        }
+        for ((owner, deque) in volatileInbox) {
+            if (owner.value.currentSessionId == excludingSessionId) continue
+            addAll(SessionMediaCleanup.collectMediaPaths(deque.map { it.message }))
+        }
+        for ((sid, run) in runRegistry.activeRuns.value) {
+            if (sid == excludingSessionId) continue
+            addAll(SessionMediaCleanup.collectMediaPaths(run.activeMessages))
+        }
+    }
+
     fun deleteSession(id: String) {
         if (runRegistry.activeRuns.value.containsKey(id) || runRegistry.isQueued(id) ||
             backgroundWorkers.value.values.any { it.value.currentSessionId == id }) return
-        revokeAlarm(id)
-        commandShells.forget(id)
-        runRegistry.forget(id)
+        if (selectedState.value.undoing || selectedState.value.recoveringProjectChanges) return
         val journal = selectedState.takeIf { it.value.currentSessionId == id }?.runJournal
         changeSession { store ->
-            store.delete(id, liveSession?.value?.currentSessionId).also {
+            withContext(NonCancellable) {
+                val deleted = store.deleteForCleanup(id) { candidate ->
+                    candidate in runRegistry.liveSessionIds() ||
+                        (selectedState.value.currentSessionId == candidate && selectedState.value.streaming)
+                }
+                // Only after durable deletion commits: cancel alarm, forget session state, remove workers & private media.
+                deleted.revokedAlarm?.let { ticket ->
+                    runRegistry.scope.launch(Dispatchers.IO) {
+                        runCatching { AndroidAlarmScheduler(getApplication()).cancel(ticket) }
+                    }
+                }
+                commandShells.forget(id)
+                runRegistry.forget(id)
                 turnSupport("action journal cleanup") {
                     journal?.deleteForSession(id)
                     withContext(Dispatchers.IO) {
@@ -5988,14 +6069,19 @@ class ChatViewModel internal constructor(
                         File(root, "run-journal/session-${InternalContext.digest(id)}").deleteRecursively()
                     }
                 }
+                turnSupport("worker cleanup") {
+                    workerStore.deleteForSession(id)
+                }
+                val surviving = deleted.survivingMediaPaths + inMemorySurvivingMediaPaths(id)
+                turnSupport("private media cleanup") {
+                    withContext(Dispatchers.IO) {
+                        SessionMediaCleanup.cleanupDeletedSession(
+                            getApplication(), id, deleted.deletedMediaPaths, surviving,
+                        )
+                    }
+                }
+                deleted.nextSession
             }
-        }
-        viewModelScope.launch {
-            try {
-                workerStore.deleteForSession(id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) { }
         }
     }
 
