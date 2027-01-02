@@ -709,8 +709,8 @@ class ModelPickerLiveLabelJiTTest {
             assertNull(sessions.modelSelection(sessionA))
             assertEquals(picked, chat.uiState.value.modelSelection)
         } finally {
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
+            chat.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            chat.runRegistry.scope.coroutineContext[Job]?.cancelAndJoin()
             Dispatchers.resetMain()
         }
     }

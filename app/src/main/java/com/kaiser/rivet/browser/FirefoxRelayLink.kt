@@ -56,7 +56,7 @@ internal class FirefoxRelayLink(
         direct?.let { return it }
         if (!startWhenMissing) return FirefoxRelayManager.server()
         val app = context ?: return null
-        FirefoxRelayManager.ensureStarted(app)
+        if (!FirefoxRelayManager.isInUse()) FirefoxRelayManager.ensureStarted(app)
         if (FirefoxRelayManager.server() == null) {
             withTimeoutOrNull(2_500L) {
                 while (FirefoxRelayManager.server() == null) delay(25L)
@@ -65,10 +65,23 @@ internal class FirefoxRelayLink(
         return FirefoxRelayManager.server()
     }
 
+    private suspend fun awaitExtension(relay: FirefoxRelayServer) {
+        val state = relay.refreshState()
+        if (!state.paired || state.connected) return
+        runInterruptible(Dispatchers.IO) { relay.awaitConnection(RECONNECT_WAIT_MS) }
+    }
+
     suspend fun execute(op: String, args: JSONObject, timeoutMs: Long = 35_000): LinkResult {
-        val relay = server(startWhenMissing = true) ?: return LinkResult(false, "browser_firefox_relay_unavailable", JSONObject()
-            .put("detail", "Rivet couldn't start the local Firefox relay. Try again or switch to the built-in browser."))
-        return executeOn(relay, op, args, timeoutMs)
+        val app = context
+        if (app != null) FirefoxRelayManager.beginUse(app)
+        try {
+            val relay = server(startWhenMissing = true) ?: return LinkResult(false, "browser_firefox_relay_unavailable", JSONObject()
+                .put("detail", "Rivet couldn't start the local Firefox relay. Try again or switch to the built-in browser."))
+            awaitExtension(relay)
+            return executeOn(relay, op, args, timeoutMs)
+        } finally {
+            if (app != null) FirefoxRelayManager.endUse()
+        }
     }
 
     private suspend fun executeOn(relay: FirefoxRelayServer, op: String, args: JSONObject,
@@ -91,35 +104,46 @@ internal class FirefoxRelayLink(
 
     fun snapshot(): JSONObject? = latestStatus
 
-    suspend fun statusReport(startRelay: Boolean = true): FirefoxRelayReport {
-        val relay = server(startRelay)
-        if (relay == null) {
-            val paired = context?.let { app ->
-                runCatching { FirefoxRelayPreferences(app).load().isNotEmpty() }.getOrDefault(false)
-            } ?: false
-            val link = if (paired) BrowserLink.PAIRING_REQUIRED else BrowserLink.NOT_PAIRED
-            return FirefoxRelayReport(link, if (paired) "paired_relay_stopped" else "relay_stopped",
-                paired, false, null)
-        }
-        val state = relay.refreshState()
-        if (!state.paired) {
-            latestStatus = null
-            return FirefoxRelayReport(BrowserLink.NOT_PAIRED, "unpaired", false, false, null)
-        }
-        if (!state.connected) {
-            return FirefoxRelayReport(BrowserLink.PAIRING_REQUIRED, "paired_not_connected", true, false, null)
-        }
-        val reply = executeOn(relay, "status", JSONObject(), 5_000)
-        return if (reply.ok) {
-            FirefoxRelayReport(BrowserLink.READY, "connected", true, true, reply.body)
-        } else {
-            latestStatus = null
-            FirefoxRelayReport(BrowserLink.DISCONNECTED, "connected_unresponsive", true, false, null)
+    suspend fun statusReport(startRelay: Boolean = true, awaitReconnect: Boolean = true): FirefoxRelayReport {
+        val app = context
+        if (startRelay && app != null) FirefoxRelayManager.beginUse(app)
+        try {
+            val relay = server(startRelay)
+            if (relay == null) {
+                val paired = context?.let { app ->
+                    runCatching { FirefoxRelayPreferences(app).load().isNotEmpty() }.getOrDefault(false)
+                } ?: false
+                val link = if (paired) BrowserLink.PAIRING_REQUIRED else BrowserLink.NOT_PAIRED
+                return FirefoxRelayReport(link, if (paired) "paired_relay_stopped" else "relay_stopped",
+                    paired, false, null)
+            }
+            if (startRelay && awaitReconnect) awaitExtension(relay)
+            val state = relay.refreshState()
+            if (!state.paired) {
+                latestStatus = null
+                return FirefoxRelayReport(BrowserLink.NOT_PAIRED, "unpaired", false, false, null)
+            }
+            if (!state.connected) {
+                return FirefoxRelayReport(BrowserLink.PAIRING_REQUIRED, "paired_not_connected", true, false, null)
+            }
+            val reply = executeOn(relay, "status", JSONObject(), 5_000)
+            return if (reply.ok) {
+                FirefoxRelayReport(BrowserLink.READY, "connected", true, true, reply.body)
+            } else {
+                latestStatus = null
+                FirefoxRelayReport(BrowserLink.DISCONNECTED, "connected_unresponsive", true, false, null)
+            }
+        } finally {
+            if (startRelay && app != null) FirefoxRelayManager.endUse()
         }
     }
 
-    suspend fun statusLink(): BrowserLink = statusReport(startRelay = true).link
+    suspend fun statusLink(): BrowserLink = statusReport(startRelay = true, awaitReconnect = false).link
 
     /** Passive context check: never starts the relay or its foreground notification. */
     suspend fun passiveStatusLink(): BrowserLink = statusReport(startRelay = false).link
+
+    private companion object {
+        const val RECONNECT_WAIT_MS = 4_000L
+    }
 }

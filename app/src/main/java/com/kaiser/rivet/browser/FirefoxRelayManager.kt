@@ -12,10 +12,23 @@ internal object FirefoxRelayManager {
     private val lock = Any()
     private var server: FirefoxRelayServer? = null
     private var ownedBy: Application? = null
+    private var activeUses = 0
     private val _state = MutableStateFlow(FirefoxRelayState())
     val state: StateFlow<FirefoxRelayState> = _state.asStateFlow()
 
     internal fun server(): FirefoxRelayServer? = synchronized(lock) { server }
+
+    /** A browser tool call or the Browser settings pairing screen holds the relay awake. */
+    internal fun beginUse(context: Context) {
+        synchronized(lock) { activeUses++ }
+        ensureStarted(context)
+    }
+
+    internal fun endUse() {
+        synchronized(lock) { if (activeUses > 0) activeUses-- }
+    }
+
+    internal fun isInUse(): Boolean = synchronized(lock) { activeUses > 0 }
 
     internal fun ensureStarted(context: Context) {
         val app = context.applicationContext as? Application ?: return
@@ -35,6 +48,7 @@ internal object FirefoxRelayManager {
         val current = synchronized(lock) {
             val value = server
             server = null
+            activeUses = 0
             if (ownedBy === app) ownedBy = null
             value
         }

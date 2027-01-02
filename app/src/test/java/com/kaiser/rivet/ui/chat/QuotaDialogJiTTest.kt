@@ -15,7 +15,8 @@ import com.kaiser.rivet.ui.provider.ProvidersViewModel
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -85,10 +86,10 @@ class QuotaDialogJiTTest {
                 compose.onAllNodesWithText("Manage usage").fetchSemanticsNodes().isEmpty()
             }
         } finally {
-            chat.viewModelScope.cancel()
-            chat.runRegistry.scope.cancel()
-            providers.viewModelScope.cancel()
             runBlocking {
+                listOf(chat.viewModelScope, chat.runRegistry.scope, providers.viewModelScope).forEach {
+                    it.coroutineContext[Job]?.cancelAndJoin()
+                }
                 store.delete(plan.id)
                 store.setActive(previous)
             }

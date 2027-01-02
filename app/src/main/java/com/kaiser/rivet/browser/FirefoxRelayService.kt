@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import com.kaiser.rivet.MainActivity
 import com.kaiser.rivet.R
 import kotlinx.coroutines.CoroutineScope
@@ -22,8 +24,13 @@ import kotlinx.coroutines.flow.collect
 /** Runs only for an explicit browser tool call or the Browser settings pairing flow. */
 class FirefoxRelayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val main = Handler(Looper.getMainLooper())
     private var relay: FirefoxRelayServer? = null
     private var observe: Job? = null
+    private val idleStop = Runnable {
+        if (FirefoxRelayManager.isInUse()) armIdleStop()
+        else finishRelay()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +47,16 @@ class FirefoxRelayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Every explicit start came through startForegroundService(). Satisfy that contract
+        // before server setup can fail, otherwise stopping the service crashes the app.
+        val initial = FirefoxRelayManager.state.value
+        if (!startForegroundCompat(notification(initial))) {
+            stopRelay()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (relay != null && FirefoxRelayManager.server() !== relay) stopRelay()
         if (relay == null) {
             val holder = arrayOfNulls<FirefoxRelayServer>(1)
             val created = FirefoxRelayServer(FirefoxRelayPreferences(application), onState = { state ->
@@ -52,32 +69,42 @@ class FirefoxRelayService : Service() {
                 FirefoxRelayManager.attached(application, created)
             } catch (_: Exception) {
                 created.close()
+                stopRelay()
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
-        val current = FirefoxRelayManager.state.value
-        if (!startForegroundCompat(notification(current))) {
-            stopRelay()
-            stopSelf()
-            return START_NOT_STICKY
-        }
         if (observe == null) observe = scope.launch {
             FirefoxRelayManager.state.collect { state ->
                 runCatching { NotificationManagerCompatUpdate(state) }
+                if (state.connected) armIdleStop()
             }
         }
+        armIdleStop()
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        main.removeCallbacks(idleStop)
         observe?.cancel()
         scope.cancel()
         stopRelay()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
+    }
+
+    private fun armIdleStop() {
+        main.removeCallbacks(idleStop)
+        main.postDelayed(idleStop, RELAY_IDLE_STOP_MS)
+    }
+
+    private fun finishRelay() {
+        stopRelay()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 
     private fun stopRelay() {
@@ -144,6 +171,7 @@ class FirefoxRelayService : Service() {
 
         const val ACTION_START = "com.kaiser.rivet.action.START_FIREFOX_RELAY"
         const val ACTION_STOP = "com.kaiser.rivet.action.STOP_FIREFOX_RELAY"
+        private const val RELAY_IDLE_STOP_MS = 60_000L
         private const val CHANNEL_ID = "rivet-firefox-relay"
         private const val NOTIFICATION_ID = 4321
         private const val REQUEST_OPEN = 4322

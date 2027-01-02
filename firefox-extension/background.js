@@ -160,7 +160,8 @@ function scheduleStableReset() {
 function scheduleReconnect() {
   if (stopping || !saved || reconnectTimer !== null || reconnectScanning) return;
   const delay = reconnectDelay;
-  reconnectDelay = Math.min(15000, reconnectDelay * 2);
+  // The app only keeps its relay alive during active use; recover quickly when it returns.
+  reconnectDelay = Math.min(3000, reconnectDelay * 2);
   const jitter = 0.85 + Math.random() * 0.3;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;

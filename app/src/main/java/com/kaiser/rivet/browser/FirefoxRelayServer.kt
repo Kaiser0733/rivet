@@ -119,21 +119,25 @@ internal class FirefoxRelayServer(
             } catch (_: InterruptedException) {
                 break
             }
-            val now = System.currentTimeMillis()
-            val stale: List<Connection>
-            val current: Connection?
-            synchronized(lock) {
-                val authWindow = codeTtlMs.coerceAtLeast(1L)
-                stale = clients.filter {
-                    if (it.authenticated) now - it.lastInboundAt > pongTimeoutMs
-                    else now - it.createdAt > authWindow
+            try {
+                val now = System.currentTimeMillis()
+                val stale: List<Connection>
+                val current: Connection?
+                synchronized(lock) {
+                    val authWindow = codeTtlMs.coerceAtLeast(1L)
+                    stale = clients.filter {
+                        if (it.authenticated) now - it.lastInboundAt > pongTimeoutMs
+                        else now - it.createdAt > authWindow
+                    }
+                    current = active?.takeIf {
+                        it.authenticated && !it.isClosed && now - it.lastInboundAt <= pongTimeoutMs
+                    }
                 }
-                current = active?.takeIf {
-                    it.authenticated && !it.isClosed && now - it.lastInboundAt <= pongTimeoutMs
-                }
+                stale.forEach { it.close(CLOSE_TIMEOUT, "relay heartbeat timeout") }
+                if (!closed.get()) runCatching { current?.sendText("""{"type":"ping"}""") }
+            } catch (_: Exception) {
+                // A dropped peer must not take the process down from a relay thread.
             }
-            stale.forEach { it.close(CLOSE_TIMEOUT, "relay heartbeat timeout") }
-            if (!closed.get()) runCatching { current?.sendText("""{"type":"ping"}""") }
         }
     }
 
@@ -203,6 +207,8 @@ internal class FirefoxRelayServer(
         if (!awaitActiveConnection(RETRY_WAIT_MS)) return first
         return executeOnce(method, params, timeoutMs)
     }
+
+    internal fun awaitConnection(waitMs: Long): Boolean = awaitActiveConnection(waitMs)
 
     private fun awaitActiveConnection(waitMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + waitMs
@@ -303,20 +309,24 @@ internal class FirefoxRelayServer(
             } catch (_: IOException) {
                 break
             }
-            val connection = Connection(client, ++number)
-            val rejected = synchronized(lock) {
-                if (closed.get()) {
-                    client.close()
-                    true
-                } else {
-                    clients += connection
-                    false
+            try {
+                val connection = Connection(client, ++number)
+                val rejected = synchronized(lock) {
+                    if (closed.get()) {
+                        client.close()
+                        true
+                    } else {
+                        clients += connection
+                        false
+                    }
                 }
-            }
-            if (rejected) break
-            Thread({ connection.run() }, "rivet-firefox-client-$number").apply {
-                isDaemon = true
-                start()
+                if (rejected) break
+                Thread({ connection.run() }, "rivet-firefox-client-$number").apply {
+                    isDaemon = true
+                    start()
+                }
+            } catch (_: Exception) {
+                runCatching { client.close() }
             }
         }
     }
