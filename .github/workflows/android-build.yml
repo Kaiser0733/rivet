@@ -268,7 +268,12 @@ jobs:
           file "$SO"
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        # The verification scripts below also inspect the release merged manifest and
+        # resources, so prepare those intermediates in the same job output tree.
+        run: >
+          ./gradlew assembleDebug
+          :app:processReleaseMainManifest :app:mergeReleaseResources :app:packageReleaseResources
+          --stacktrace
 
       - name: Verify debug mock-provider policy and release exclusion
         run: >
