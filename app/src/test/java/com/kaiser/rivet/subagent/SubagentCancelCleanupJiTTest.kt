@@ -2,6 +2,7 @@ package com.kaiser.rivet.subagent
 
 import com.kaiser.rivet.agent.AgentApprovalGate
 import com.kaiser.rivet.agent.AgentResponse
+import com.kaiser.rivet.agent.RunPauseReason
 import com.kaiser.rivet.agent.RunPhase
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
@@ -61,20 +62,6 @@ class SubagentCancelCleanupJiTTest {
         }
         val sharedScope = listOf(WorkspacePath.parse("src/A.kt"))
         val store = WorkerSessionStore.inMemory()
-        store.saveWorker(
-            WorkerRecord(
-                id = "w-1", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
-                job = "first", brief = "First task", configId = cloud.id, model = cloud.model,
-                writeScope = sharedScope, state = RunPhase.Paused, createdAt = 1L,
-            ),
-        )
-        store.saveWorker(
-            WorkerRecord(
-                id = "w-2", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
-                job = "second", brief = "Second task", configId = cloud.id, model = cloud.model,
-                writeScope = sharedScope, state = RunPhase.Paused, createdAt = 2L,
-            ),
-        )
         val services = RunServices(
             workspaceId = "ws",
             runId = "run-1",
@@ -92,6 +79,24 @@ class SubagentCancelCleanupJiTTest {
             coordinatorConfig = { cloud },
             skills = { null },
         )
+        val pin = requireNotNull(services.providerSource.composerRoutePin(cloud))
+        val w1 = WorkerRecord(
+            id = "w-1", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
+            job = "first", brief = "First task", configId = cloud.id, model = cloud.model,
+            modelLabel = "OpenAI", writeScope = sharedScope, state = RunPhase.Paused,
+            pauseReason = RunPauseReason.User, createdAt = 1L,
+        )
+        val w2 = WorkerRecord(
+            id = "w-2", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
+            job = "second", brief = "Second task", configId = cloud.id, model = cloud.model,
+            modelLabel = "OpenAI", writeScope = sharedScope, state = RunPhase.Paused,
+            pauseReason = RunPauseReason.User, createdAt = 2L,
+        )
+        assertTrue(services.routes.verify(w1, pin, fresh = true))
+        assertTrue(services.routes.verify(w2, pin, fresh = true))
+        store.saveWorker(w1)
+        store.saveWorker(w2)
+        services.checkpointGate.beginTurn("ws", "run-1", "session-1")
         val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
 
         // Relaunch two paused workers with overlapping writeScope: w-1 starts Running, w-2 queues in `queue`.
