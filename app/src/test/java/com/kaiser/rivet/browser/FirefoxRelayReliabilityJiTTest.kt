@@ -4,7 +4,11 @@ import android.app.Application
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Looper
 import com.kaiser.rivet.agent.AgentToolCall
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -25,7 +29,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -109,6 +115,59 @@ class FirefoxRelayReliabilityJiTTest {
             val actionless = Intent(app, FirefoxRelayService::class.java)
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(actionless, 0, 2))
             assertNull(shadow.lastForegroundNotification)
+        } finally {
+            controller.destroy()
+            FirefoxRelayManager.stop(app)
+        }
+    }
+
+    @Test fun relayServiceSatisfiesForegroundStartBeforeBindFailure() {
+        val app = RuntimeEnvironment.getApplication()
+        FirefoxRelayManager.stop(app)
+        val held = mutableListOf<ServerSocket>()
+        val service = Robolectric.buildService(FirefoxRelayService::class.java).create().get()
+        try {
+            for (port in listOf(19988) + (19990..19997)) {
+                held += ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+                }
+            }
+            val intent = Intent(app, FirefoxRelayService::class.java)
+                .setAction(FirefoxRelayService.ACTION_START)
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(intent, 0, 1))
+            val shadow = Shadows.shadowOf(service)
+            assertNotNull("the foreground contract must be satisfied before a failed bind stops the service",
+                shadow.lastForegroundNotification)
+            assertTrue(shadow.isStoppedBySelf)
+        } finally {
+            held.forEach { runCatching { it.close() } }
+            FirefoxRelayManager.stop(app)
+        }
+    }
+
+    @Test
+    @LooperMode(LooperMode.Mode.PAUSED)
+    fun relayServiceStopsAfterIdleAndRemovesNotification() {
+        val app = RuntimeEnvironment.getApplication()
+        FirefoxRelayManager.stop(app)
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.clearStartedServices()
+        FirefoxRelayManager.ensureStarted(app)
+        val started = shadowApp.nextStartedService
+        assertEquals(FirefoxRelayService.ACTION_START, started?.action)
+        val controller = Robolectric.buildService(FirefoxRelayService::class.java, started).create()
+        val service = controller.get()
+        try {
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(started, 0, 1))
+            val shadow = Shadows.shadowOf(service)
+            assertNotNull(shadow.lastForegroundNotification)
+            assertFalse(shadow.isStoppedBySelf)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(120, TimeUnit.SECONDS)
+            assertTrue("an unused relay must stop itself instead of leaving a persistent notification",
+                shadow.isStoppedBySelf)
+            assertTrue("the relay notification must be removed when it stops", shadow.isForegroundStopped)
+            assertNull(FirefoxRelayManager.server())
         } finally {
             controller.destroy()
             FirefoxRelayManager.stop(app)

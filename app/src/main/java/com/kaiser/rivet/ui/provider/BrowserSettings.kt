@@ -19,7 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +30,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.kaiser.rivet.R
 import com.kaiser.rivet.browser.BrowserBackend
 import com.kaiser.rivet.browser.FirefoxRelayManager
@@ -74,8 +78,35 @@ internal fun BrowserDetail(chat: ChatViewModel?) {
             finally { checking = false }
         }
     }
-    LaunchedEffect(choice.backend) {
-        if (choice.backend == BrowserBackend.FIREFOX) chat.ensureFirefoxRelay()
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    DisposableEffect(choice.backend, lifecycle, context) {
+        if (choice.backend != BrowserBackend.FIREFOX) {
+            onDispose {}
+        } else {
+            var held = lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false
+            fun hold() {
+                if (!held) {
+                    held = true
+                    FirefoxRelayManager.beginUse(context)
+                }
+            }
+            if (held) FirefoxRelayManager.beginUse(context)
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> hold()
+                    Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> if (held) {
+                        held = false
+                        FirefoxRelayManager.endUse()
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycle?.addObserver(observer)
+            onDispose {
+                if (held) FirefoxRelayManager.endUse()
+                lifecycle?.removeObserver(observer)
+            }
+        }
     }
     DetailScroll {
         val firefox = choice.backend == BrowserBackend.FIREFOX
