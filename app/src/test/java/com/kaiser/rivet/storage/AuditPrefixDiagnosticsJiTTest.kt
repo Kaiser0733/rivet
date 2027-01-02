@@ -53,7 +53,7 @@ class AuditPrefixDiagnosticsJiTTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
     private val models = mutableListOf<ChatViewModel>()
 
-    @Before fun setup() {
+    @Before fun setup() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         app.deleteDatabase("coding-sessions.db")
         AgentSessionStore(app).clear()

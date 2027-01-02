@@ -75,7 +75,7 @@ class AuditCoordinatorStabilityJiTTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
     private val models = mutableListOf<ChatViewModel>()
 
-    @Before fun setup() {
+    @Before fun setup() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         app.deleteDatabase("coding-sessions.db")
         app.deleteDatabase("worker-sessions.db")
@@ -93,7 +93,7 @@ class AuditCoordinatorStabilityJiTTest {
     private suspend fun await(vm: ChatViewModel, predicate: (ChatUiState) -> Boolean): ChatUiState =
         withTimeout(15_000) { vm.uiState.first(predicate) }
 
-    private fun registerProject(authority: String): Pair<android.net.Uri, TestDocumentsProvider> {
+    private suspend fun registerProject(authority: String): Pair<android.net.Uri, TestDocumentsProvider> {
         val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val provider = Robolectric.buildContentProvider(TestDocumentsProvider::class.java).create(
             ProviderInfo().apply {
@@ -114,7 +114,7 @@ class AuditCoordinatorStabilityJiTTest {
     }
 
     // #2: Reopening chat A while B also ran must not falsely mark A's live pending tool interrupted.
-    @Test fun recreatingViewModelWhileAnotherChatIsNewestLiveRunDoesNotCorruptPendingToolOfSelectedChat() = runBlocking {
+    @Test fun recreatingViewModelWhileAnotherChatIsNewestLiveRunDoesNotCorruptPendingToolOfSelectedChat() = runBlocking<Unit> {
         val (tree, _) = registerProject("com.kaiser.rivet.audit2-recreate")
         val sessions = CodingSessions(app)
         val chatA = requireNotNull(sessions.create(tree.toString()).id)
@@ -188,7 +188,7 @@ class AuditCoordinatorStabilityJiTTest {
     }
 
     // #2: Deleting chat C while falling back to live chat A (not lastRun) must not repair A.
-    @Test fun deletingAnotherChatFallingBackToLiveChatWithPendingToolDoesNotRepairIt() = runBlocking {
+    @Test fun deletingAnotherChatFallingBackToLiveChatWithPendingToolDoesNotRepairIt() = runBlocking<Unit> {
         val (tree, _) = registerProject("com.kaiser.rivet.audit2-delete")
         val sessions = CodingSessions(app)
         val chatA = requireNotNull(sessions.create(tree.toString()).id)
@@ -258,7 +258,7 @@ class AuditCoordinatorStabilityJiTTest {
     }
 
     // #6: Stopping a queued local turn must clear interrupted status durably before reopening.
-    @Test fun stoppingQueuedLocalTurnClearsInterruptedFlagAfterReopen() = runBlocking {
+    @Test fun stoppingQueuedLocalTurnClearsInterruptedFlagAfterReopen() = runBlocking<Unit> {
         val sessions = CodingSessions(app)
         val first = requireNotNull(sessions.load().id)
         val other = requireNotNull(sessions.create(null).id)
@@ -498,7 +498,7 @@ class AuditCoordinatorStabilityJiTTest {
     }
 
     // #13 (coordinator half): Stop with an uncooperative worker must not hang indefinitely in cleanup.
-    @Test fun stopWithUncooperativeWorkerReleasesRunSlotWithinBoundedCleanupTime() = runBlocking {
+    @Test fun stopWithUncooperativeWorkerReleasesRunSlotWithinBoundedCleanupTime() = runBlocking<Unit> {
         val (tree, _) = registerProject("com.kaiser.rivet.audit13-stop")
         val coordinator = ProviderConfig("coord", ProviderType.OpenAi, "Coord", "https://coord.invalid/v1", "m-coord")
         val worker = ProviderConfig("work", ProviderType.OpenAi, "Work", "https://work.invalid/v1", "m-work")

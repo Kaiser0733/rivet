@@ -399,21 +399,23 @@ class ProviderOffMainSerializationTest {
             },
         )
         val cancelledResult = onDedicatedCallerThread {
-            val client = OpenAiCompatibleClient(config, "key").tracking(scope)
-            val job = launch {
-                client.streamAgent(pausingRequest) {}
-            }
-            val canceller = launch(Dispatchers.Default) {
-                try {
-                    assertTrue(entered.await(3, TimeUnit.SECONDS))
-                    job.cancel()
-                } finally {
-                    release.countDown()
+            kotlinx.coroutines.coroutineScope {
+                val client = OpenAiCompatibleClient(config, "key").tracking(scope)
+                val job = launch {
+                    client.streamAgent(pausingRequest) {}
                 }
+                val canceller = launch(Dispatchers.Default) {
+                    try {
+                        assertTrue(entered.await(3, TimeUnit.SECONDS))
+                        job.cancel()
+                    } finally {
+                        release.countDown()
+                    }
+                }
+                canceller.join()
+                job.join()
+                job.isCancelled
             }
-            canceller.join()
-            job.join()
-            job.isCancelled
         }
         assertTrue("job should cancel cleanly during serialization", cancelledResult)
         assertEquals(0, server.requestCount)

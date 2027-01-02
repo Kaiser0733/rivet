@@ -31,8 +31,13 @@ class SubagentCancelCleanupJiTTest {
         override suspend fun finishCheckpoint(workspaceId: String, id: String) = true
         override suspend fun recordCheckpointPost(workspaceId: String, id: String) {}
         override suspend fun checkpointMatchesPost(workspaceId: String, id: String) = true
-        override suspend fun beginRunCheckpoint(workspaceId: String, runId: String, prompt: String, resuming: Boolean) =
-            com.kaiser.rivet.runtime.RunCheckpointResult("cp-1", 0, 0, true)
+        override suspend fun beginRunCheckpoint(
+            workspaceId: String,
+            runId: String,
+            sequence: Int,
+            summary: String,
+            allowDirty: Boolean,
+        ): String? = "b-1"
         override suspend fun finishRunCheckpoint(workspaceId: String, id: String) {}
     }
 
