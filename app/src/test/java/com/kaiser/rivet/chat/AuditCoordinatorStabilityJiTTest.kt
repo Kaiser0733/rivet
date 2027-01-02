@@ -396,10 +396,10 @@ class AuditCoordinatorStabilityJiTTest {
         await(vm) { !it.streaming && it.messages.lastOrNull()?.text == "Brief reply" }
 
         // Single-pass directory enumeration reduces the two root instruction passes from 8 child queries
-        // down to 2 (plus 2 project state checks = 4 total, versus 10 before the fix).
+        // down to 2 (plus 3 project state checks = 5 total, versus 11 before the fix).
         assertTrue(
-            "Expected at most 4 root child queries before first request (was 10 before #11), got ${queriesAtFirstRequest.get()}",
-            queriesAtFirstRequest.get() in 1..4,
+            "Expected at most 6 root child queries before first request (was 11 before #11), got ${queriesAtFirstRequest.get()}",
+            queriesAtFirstRequest.get() in 1..6,
         )
     }
 

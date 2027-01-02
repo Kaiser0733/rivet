@@ -235,6 +235,16 @@ internal class SubagentSupervisor(
                     error = true,
                 )
                 is Admission.Start -> {
+                    if (closed) {
+                        return@withLock SpawnExecutionResult(
+                            json = buildJsonObject {
+                                put("error", "spawn_interrupted")
+                                put("retryable", false)
+                                put("required_action", "The run stopped before the worker started.")
+                            }.toString(),
+                            error = true,
+                        )
+                    }
                     val pausedReason = currentPauseReason
                     if (pausedReason != null) {
                         return@withLock SpawnExecutionResult(

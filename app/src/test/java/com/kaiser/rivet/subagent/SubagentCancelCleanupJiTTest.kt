@@ -13,12 +13,12 @@ import com.kaiser.rivet.provider.ProviderType
 import com.kaiser.rivet.provider.TestResult
 import com.kaiser.rivet.runtime.CheckpointBackend
 import com.kaiser.rivet.runtime.RunCheckpointGate
+import com.kaiser.rivet.workspace.WorkspacePath
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -44,7 +44,7 @@ class SubagentCancelCleanupJiTTest {
     // #13: Cancelling a supervisor must close admission and never promote queued workers during teardown.
     @Test fun cancelClosesAdmissionAndNeverPromotesQueuedWorkers() = runBlocking {
         val cloud = ProviderConfig("cloud-1", ProviderType.OpenAi, "Cloud", "https://example.invalid/v1", "gpt-4o-mini")
-        val twoStarted = CompletableDeferred<Unit>()
+        val firstStarted = CompletableDeferred<Unit>()
         val workerStarts = AtomicInteger(0)
         val client = object : ProviderClient {
             override suspend fun listModels(): List<ModelInfo> = emptyList()
@@ -54,12 +54,27 @@ class SubagentCancelCleanupJiTTest {
                 onReasoning: (String) -> Unit,
                 onDelta: (String) -> Unit,
             ): AgentResponse {
-                if (workerStarts.incrementAndGet() == 2) twoStarted.complete(Unit)
+                if (workerStarts.incrementAndGet() == 1) firstStarted.complete(Unit)
                 CompletableDeferred<Unit>().await()
                 return AgentResponse("unreachable")
             }
         }
+        val sharedScope = listOf(WorkspacePath.parse("src/A.kt"))
         val store = WorkerSessionStore.inMemory()
+        store.saveWorker(
+            WorkerRecord(
+                id = "w-1", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
+                job = "first", brief = "First task", configId = cloud.id, model = cloud.model,
+                writeScope = sharedScope, state = RunPhase.Paused, createdAt = 1L,
+            ),
+        )
+        store.saveWorker(
+            WorkerRecord(
+                id = "w-2", runId = "run-1", parentSessionId = "session-1", workspaceId = "ws",
+                job = "second", brief = "Second task", configId = cloud.id, model = cloud.model,
+                writeScope = sharedScope, state = RunPhase.Paused, createdAt = 2L,
+            ),
+        )
         val services = RunServices(
             workspaceId = "ws",
             runId = "run-1",
@@ -79,25 +94,23 @@ class SubagentCancelCleanupJiTTest {
         )
         val supervisor = SubagentSupervisor(services, CoroutineScope(SupervisorJob()))
 
-        // Spawn 3 cloud workers: 2 start immediately, 3rd queues behind concurrency cap 2.
-        val first = supervisor.validateSpawn("""{"job":"first","brief":"First task"}""") as SpawnValidation.Valid
-        val second = supervisor.validateSpawn("""{"job":"second","brief":"Second task"}""") as SpawnValidation.Valid
-        val third = supervisor.validateSpawn("""{"job":"third","brief":"Third task"}""") as SpawnValidation.Valid
-        supervisor.executeSpawn(first.brief, first.entry, first.skill)
-        supervisor.executeSpawn(second.brief, second.entry, second.skill)
-        supervisor.executeSpawn(third.brief, third.entry, third.skill)
-        withTimeout(5_000) { twoStarted.await() }
-        assertTrue(supervisor.state.value.any { it.job == "third" && it.state == RunPhase.Queued })
+        // Relaunch two paused workers with overlapping writeScope: w-1 starts Running, w-2 queues in `queue`.
+        supervisor.relaunchPaused("run-1")
+        withTimeout(5_000) { firstStarted.await() }
+        assertTrue(supervisor.state.value.any { it.id == "w-2" && it.state == RunPhase.Queued })
 
-        // Cancel supervisor: running workers cancel, queued worker MUST NOT be promoted into Running.
+        // Cancel supervisor: running worker cancels, queued w-2 MUST NOT be promoted into Running.
         supervisor.cancel()
         withTimeout(5_000) { supervisor.joinAll() }
         delay(100)
 
-        assertEquals("Queued worker must never start during supervisor cancellation", 2, workerStarts.get())
+        assertEquals("Queued worker must never start during supervisor cancellation", 1, workerStarts.get())
         assertTrue(
             "Queued worker should settle to terminal state on cancel: ${supervisor.state.value.map { it.job to it.state }}",
             supervisor.state.value.all { it.isTerminal },
         )
+        val lateSpawn = supervisor.validateSpawn("""{"job":"late","brief":"Late task"}""") as SpawnValidation.Valid
+        val lateResult = supervisor.executeSpawn(lateSpawn.brief, lateSpawn.entry, lateSpawn.skill)
+        assertTrue("Cancelled supervisor must refuse new spawns", lateResult.error)
     }
 }
