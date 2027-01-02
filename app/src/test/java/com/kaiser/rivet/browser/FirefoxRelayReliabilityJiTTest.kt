@@ -137,8 +137,8 @@ class FirefoxRelayReliabilityJiTTest {
                 .setAction(FirefoxRelayService.ACTION_START)
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(intent, 0, 1))
             val shadow = Shadows.shadowOf(service)
-            assertNotNull("the foreground contract must be satisfied before a failed bind stops the service",
-                shadow.lastForegroundNotification)
+            assertTrue("the foreground contract must be satisfied before a failed bind stops the service",
+                shadow.lastForegroundNotificationId > 0)
             assertTrue(shadow.isStoppedBySelf)
         } finally {
             held.forEach { runCatching { it.close() } }
