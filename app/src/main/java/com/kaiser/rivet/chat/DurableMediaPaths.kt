@@ -157,20 +157,35 @@ internal object DurableMediaPaths {
                     val bufA = ByteArray(64 * 1024)
                     val bufB = ByteArray(64 * 1024)
                     var compared = 0L
+                    var same = false
                     while (true) {
                         val readA = a.read(bufA)
-                        if (readA < 0) return b.read() < 0 && compared == length
+                        if (readA < 0) {
+                            same = b.read() < 0 && compared == length
+                            break
+                        }
                         var offset = 0
+                        var eofB = false
                         while (offset < readA) {
                             val readB = b.read(bufB, offset, readA - offset)
-                            if (readB < 0) return false
+                            if (readB < 0) {
+                                eofB = true
+                                break
+                            }
                             offset += readB
                         }
+                        if (eofB) break
+                        var mismatch = false
                         for (i in 0 until readA) {
-                            if (bufA[i] != bufB[i]) return false
+                            if (bufA[i] != bufB[i]) {
+                                mismatch = true
+                                break
+                            }
                         }
+                        if (mismatch) break
                         compared += readA
                     }
+                    same
                 }
             }
         } catch (_: Exception) {
