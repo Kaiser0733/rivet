@@ -19,6 +19,7 @@ import com.kaiser.rivet.agent.GoalDocument
 import com.kaiser.rivet.agent.GoalState
 import com.kaiser.rivet.agent.MessageProvenance
 import com.kaiser.rivet.agent.isHumanUserTurn
+import com.kaiser.rivet.chat.ChatErrorAction
 import com.kaiser.rivet.chat.ChatViewModel
 import com.kaiser.rivet.chat.ProviderRuntimeResult
 import com.kaiser.rivet.chat.ProviderRuntimeSource
